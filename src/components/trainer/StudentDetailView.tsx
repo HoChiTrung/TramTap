@@ -30,6 +30,7 @@ import {
   Utensils,
   Printer,
   UserCheck,
+  Calendar,
 } from 'lucide-react';
 
 interface StudentDetailViewProps {
@@ -125,6 +126,12 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
                   <Phone className="w-3.5 h-3.5 mr-1 text-slate-400 shrink-0" />
                   {student.phone}
                 </span>
+                {(student.joinDate || student.createdAt) && (
+                  <span className="flex items-center">
+                    <Calendar className="w-3.5 h-3.5 mr-1 text-slate-400 shrink-0" />
+                    Ngày vào tập: {(student.joinDate || student.createdAt).split('-').reverse().join('/')}
+                  </span>
+                )}
               </div>
 
               {/* Baseline Target Pill */}
@@ -153,7 +160,7 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
               className="flex-1 sm:flex-initial justify-center px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-emerald-600/20 flex items-center space-x-1.5 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>Nhập 10 Chỉ Số Mới</span>
+              <span>Nhập Chỉ Số Mới</span>
             </button>
 
             <button

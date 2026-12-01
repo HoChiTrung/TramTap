@@ -18,6 +18,7 @@ import {
   Phone,
   Trash2,
   UserCheck,
+  Calendar,
 } from 'lucide-react';
 
 interface StudentListProps {
@@ -384,13 +385,22 @@ export const StudentList: React.FC<StudentListProps> = ({ onSelectStudent }) => 
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-400 flex items-center space-x-2 mt-0.5">
+                      <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                         <span className="flex items-center">
                           <Phone className="w-3 h-3 mr-1 text-slate-400" />
                           {s.phone}
                         </span>
                         <span>•</span>
                         <span>{s.height}m</span>
+                        {(s.joinDate || s.createdAt) && (
+                          <>
+                            <span>•</span>
+                            <span className="flex items-center">
+                              <Calendar className="w-3 h-3 mr-1 text-slate-400" />
+                              Vào tập: {(s.joinDate || s.createdAt).split('-').reverse().join('/')}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>

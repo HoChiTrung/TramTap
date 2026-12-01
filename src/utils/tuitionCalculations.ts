@@ -420,7 +420,10 @@ export interface PersonSettlementSummaryRow {
   sharePercent: number;
 }
 
-export function computePersonAllocationSummary(contracts: TuitionContract[]): {
+export function computePersonAllocationSummary(
+  contracts: TuitionContract[],
+  trainers: Array<{ id: string; fullName: string }> = []
+): {
   rows: PersonSettlementSummaryRow[];
   totalProductCost: number;
   totalTeachingProfit: number;
@@ -428,6 +431,16 @@ export function computePersonAllocationSummary(contracts: TuitionContract[]): {
   totalProfit: number;
   grandTotalSettlement: number;
 } {
+  const trainerNameById = new Map<string, string>();
+  const trainerIdByName = new Map<string, string>();
+  for (const t of trainers) {
+    const cleanName = String(t.fullName || '').trim();
+    if (t.id && cleanName) {
+      trainerNameById.set(t.id, cleanName);
+      trainerIdByName.set(cleanName.toLowerCase(), t.id);
+    }
+  }
+
   const map = new Map<
     string,
     {
@@ -438,9 +451,16 @@ export function computePersonAllocationSummary(contracts: TuitionContract[]): {
     }
   >();
 
-  const ensureEntry = (rawName: string, fallback: string) => {
-    const displayName = rawName.trim() || fallback;
-    const key = displayName.toLowerCase();
+  const ensureEntry = (personId: string | null | undefined, rawName: string, fallback: string) => {
+    const trimmedName = rawName.trim();
+    const matchedId =
+      (personId && personId.trim()) ||
+      (trimmedName ? trainerIdByName.get(trimmedName.toLowerCase()) : undefined);
+
+    const displayName =
+      (matchedId && trainerNameById.get(matchedId)) || trimmedName || fallback;
+    const key = matchedId ? `id:${matchedId}` : `name:${displayName.toLowerCase()}`;
+
     let entry = map.get(key);
     if (!entry) {
       entry = {
@@ -463,8 +483,8 @@ export function computePersonAllocationSummary(contracts: TuitionContract[]): {
     const referrerProfit = getReferrerAllocation(c.allocations);
     const { trainerProductCost, referrerProductCost } = getContractProductCosts(c);
 
-    if (trainerProfit > 0 || trainerProductCost > 0 || c.trainerName?.trim()) {
-      const entry = ensureEntry(c.trainerName || '', 'Chưa gắn HLV');
+    if (trainerProfit > 0 || trainerProductCost > 0 || c.trainerId || c.trainerName?.trim()) {
+      const entry = ensureEntry(c.trainerId, c.trainerName || '', 'Chưa gắn HLV');
       entry.productCostReimbursement += trainerProductCost;
       entry.profitFromTeaching += trainerProfit;
       totalProductCost += trainerProductCost;
@@ -472,7 +492,7 @@ export function computePersonAllocationSummary(contracts: TuitionContract[]): {
     }
 
     if (referrerProfit > 0 || referrerProductCost > 0 || c.referrerName?.trim()) {
-      const entry = ensureEntry(c.referrerName || '', 'Chưa gắn NGT');
+      const entry = ensureEntry(null, c.referrerName || '', 'Chưa gắn NGT');
       entry.productCostReimbursement += referrerProductCost;
       entry.profitFromReferral += referrerProfit;
       totalProductCost += referrerProductCost;
@@ -523,8 +543,10 @@ export function exportTuitionCsv(params: {
   isAdmin: boolean;
   totalOperatingCosts: number;
   periodLabel: string;
+  trainers?: Array<{ id: string; fullName: string }>;
 }): void {
-  const { contracts, packages, isAdmin, totalOperatingCosts, periodLabel } = params;
+  const { contracts, packages, isAdmin, totalOperatingCosts, periodLabel, trainers = [] } = params;
+  const trainerNameById = new Map(trainers.map((t) => [t.id, t.fullName]));
 
   const totalRevenue = contracts.reduce((s, c) => s + Math.round(c.totalAmount || 0), 0);
   const totalPaid = contracts.reduce((s, c) => s + Math.round(c.paidAmount || 0), 0);
@@ -538,7 +560,7 @@ export function exportTuitionCsv(params: {
   const netProfit = totalPaid - totalOperatingCosts;
 
   const pkgRows = computePackageSummary(contracts, packages);
-  const personSummary = computePersonAllocationSummary(contracts);
+  const personSummary = computePersonAllocationSummary(contracts, trainers);
 
   const lines: string[][] = [];
   lines.push(['BẢNG THEO DÕI HỌC PHÍ, CHIẾT KHẤU HERBALIFE & QUYẾT TOÁN HLV']);
@@ -690,7 +712,7 @@ export function exportTuitionCsv(params: {
     lines.push([
       c.studentCode,
       c.studentName,
-      c.trainerName,
+      (c.trainerId && trainerNameById.get(c.trainerId)) || c.trainerName,
       `${normalizeDiscountTier(c.trainerDiscountTier ?? c.discountPercent, 50)}%`,
       c.referrerName,
       c.referrerName ? `${normalizeDiscountTier(c.referrerDiscountTier, 50)}%` : '',

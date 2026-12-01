@@ -205,6 +205,7 @@ async function initDatabase(): Promise<boolean> {
         avatar_url TEXT,
         trainer_id VARCHAR(64),
         trainer_name VARCHAR(100),
+        join_date DATE,
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
       );
 
@@ -221,7 +222,7 @@ async function initDatabase(): Promise<boolean> {
         body_type VARCHAR(50) NOT NULL,
         bmr INT NOT NULL,
         biological_age INT NOT NULL,
-        visceral_fat INT NOT NULL,
+        visceral_fat DECIMAL(4,1) NOT NULL,
         waist DECIMAL(5,1) NOT NULL,
         notes TEXT,
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
@@ -308,6 +309,8 @@ async function initDatabase(): Promise<boolean> {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS discount_tier INT DEFAULT 50;
       ALTER TABLE students ADD COLUMN IF NOT EXISTS trainer_id VARCHAR(64);
       ALTER TABLE students ADD COLUMN IF NOT EXISTS trainer_name VARCHAR(100);
+      ALTER TABLE students ADD COLUMN IF NOT EXISTS join_date DATE;
+      ALTER TABLE health_metrics ALTER COLUMN visceral_fat TYPE DECIMAL(4,1);
     `);
 
     // Ensure default admin account (tk: admin, mk: 123) exists in PostgreSQL DB
@@ -810,6 +813,9 @@ function mapStudentRow(r: any) {
     avatarUrl: r.avatar_url || '',
     trainerId: r.trainer_id || '',
     trainerName: r.trainer_name || '',
+    joinDate: (r.resolved_join_date || r.join_date)
+      ? new Date(r.resolved_join_date || r.join_date).toISOString().split('T')[0]
+      : '',
     createdAt: r.created_at ? new Date(r.created_at).toISOString().split('T')[0] : '',
   };
 }
@@ -828,7 +834,7 @@ function mapMetricRow(r: any) {
     bodyType: r.body_type,
     bmr: parseInt(r.bmr, 10),
     biologicalAge: parseInt(r.biological_age, 10),
-    visceralFat: parseInt(r.visceral_fat, 10),
+    visceralFat: parseFloat(r.visceral_fat),
     waist: parseFloat(r.waist),
     notes: r.notes || '',
   };
@@ -920,7 +926,15 @@ app.get('/api/bootstrap', async (req, res) => {
       pool.query(
         'SELECT id, username, password, full_name, role, phone, student_id, trainer_id, discount_tier, created_at FROM users ORDER BY created_at DESC'
       ),
-      pool.query('SELECT * FROM students ORDER BY created_at DESC'),
+      pool.query(
+        `SELECT s.*,
+          COALESCE(
+            s.join_date,
+            (SELECT tc.start_date FROM tuition_contracts tc WHERE tc.student_id = s.id ORDER BY tc.start_date ASC LIMIT 1)
+          ) AS resolved_join_date
+         FROM students s
+         ORDER BY s.created_at DESC`
+      ),
       pool.query('SELECT * FROM health_metrics ORDER BY timestamp ASC'),
       pool.query('SELECT * FROM ai_advices ORDER BY date DESC'),
       pool.query('SELECT * FROM meal_logs ORDER BY date DESC, logged_at DESC'),
@@ -1127,7 +1141,15 @@ app.delete('/api/users/:id', async (req, res) => {
 app.get('/api/students', async (req, res) => {
   try {
     await ensureDbReady();
-    const result = await pool.query('SELECT * FROM students ORDER BY created_at DESC');
+    const result = await pool.query(
+      `SELECT s.*,
+        COALESCE(
+          s.join_date,
+          (SELECT tc.start_date FROM tuition_contracts tc WHERE tc.student_id = s.id ORDER BY tc.start_date ASC LIMIT 1)
+        ) AS resolved_join_date
+       FROM students s
+       ORDER BY s.created_at DESC`
+    );
     return res.json(result.rows.map(mapStudentRow));
   } catch (err: unknown) {
     return handleDbRouteError(res, err);
@@ -1190,6 +1212,11 @@ app.post('/api/students', async (req, res) => {
       }
     }
 
+    const safeJoinDate =
+      s.joinDate && String(s.joinDate).trim()
+        ? String(s.joinDate).trim()
+        : new Date().toISOString().split('T')[0];
+
     const newStudentRecord = {
       id: studentId,
       fullName: String(s.fullName || '').trim(),
@@ -1204,6 +1231,7 @@ app.post('/api/students', async (req, res) => {
       avatarUrl: s.avatarUrl || '',
       trainerId: resolvedTrainerId,
       trainerName: resolvedTrainerName,
+      joinDate: safeJoinDate,
       createdAt: s.createdAt || new Date().toISOString().split('T')[0],
     };
 
@@ -1212,8 +1240,8 @@ app.post('/api/students', async (req, res) => {
       await client.query('BEGIN');
 
       await client.query(
-        `INSERT INTO students (id, full_name, gender, age, height, phone, address, date_of_birth, health_goal, target_metrics, avatar_url, trainer_id, trainer_name, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        `INSERT INTO students (id, full_name, gender, age, height, phone, address, date_of_birth, health_goal, target_metrics, avatar_url, trainer_id, trainer_name, join_date, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          ON CONFLICT (id) DO UPDATE SET
            full_name = EXCLUDED.full_name,
            gender = EXCLUDED.gender,
@@ -1226,7 +1254,8 @@ app.post('/api/students', async (req, res) => {
            target_metrics = EXCLUDED.target_metrics,
            avatar_url = EXCLUDED.avatar_url,
            trainer_id = EXCLUDED.trainer_id,
-           trainer_name = EXCLUDED.trainer_name`,
+           trainer_name = EXCLUDED.trainer_name,
+           join_date = EXCLUDED.join_date`,
         [
           newStudentRecord.id,
           newStudentRecord.fullName,
@@ -1241,6 +1270,7 @@ app.post('/api/students', async (req, res) => {
           newStudentRecord.avatarUrl,
           newStudentRecord.trainerId || null,
           newStudentRecord.trainerName || null,
+          newStudentRecord.joinDate,
           new Date().toISOString(),
         ]
       );
@@ -1326,6 +1356,9 @@ app.put('/api/students/:id', async (req, res) => {
         ? s.dateOfBirth
         : `${new Date().getFullYear() - ageNum}-01-01`;
 
+    const safeJoinDate =
+      s.joinDate && String(s.joinDate).trim() ? String(s.joinDate).trim() : null;
+
     const { createAccount: _ca, initialUsername: _iu, initialPassword: _ip, ...cleanBody } = s;
     const updatedStudent = {
       ...cleanBody,
@@ -1333,6 +1366,7 @@ app.put('/api/students/:id', async (req, res) => {
       dateOfBirth: safeDob,
       trainerId: s.trainerId || '',
       trainerName: resolvedTrainerName,
+      joinDate: safeJoinDate || '',
       targetMetrics: compactJson(s.targetMetrics),
     };
 
@@ -1344,8 +1378,8 @@ app.put('/api/students/:id', async (req, res) => {
         `UPDATE students SET
           full_name = $1, gender = $2, age = $3, height = $4, phone = $5,
           address = $6, date_of_birth = $7, health_goal = $8, target_metrics = $9, avatar_url = $10,
-          trainer_id = $11, trainer_name = $12
-         WHERE id = $13
+          trainer_id = $11, trainer_name = $12, join_date = $13
+         WHERE id = $14
          RETURNING id`,
         [
           s.fullName,
@@ -1360,6 +1394,7 @@ app.put('/api/students/:id', async (req, res) => {
           s.avatarUrl || '',
           s.trainerId || null,
           resolvedTrainerName || null,
+          safeJoinDate,
           id,
         ]
       );
@@ -2120,7 +2155,7 @@ function mapTuitionContractRow(r: any) {
     phone: r.phone || '',
     referrerName: r.referrer_name || '',
     trainerId: r.trainer_id || null,
-    trainerName: r.trainer_name || '',
+    trainerName: r.resolved_trainer_name || r.trainer_name || '',
     packageId: r.package_id || null,
     packageName: r.package_name,
     startDate: r.start_date ? new Date(r.start_date).toISOString().split('T')[0] : '',
@@ -2204,13 +2239,17 @@ app.get('/api/tuition/bootstrap', async (req, res) => {
     let contractsRes;
     if (actor.role === 'admin') {
       contractsRes = await pool.query(
-        'SELECT * FROM tuition_contracts ORDER BY start_date DESC, created_at DESC'
+        `SELECT tc.*, COALESCE(NULLIF(TRIM(tr.full_name), ''), tc.trainer_name) AS resolved_trainer_name
+         FROM tuition_contracts tc
+         LEFT JOIN users tr ON tr.id = tc.trainer_id
+         ORDER BY tc.start_date DESC, tc.created_at DESC`
       );
     } else {
       contractsRes = await pool.query(
-        `SELECT tc.*
+        `SELECT tc.*, COALESCE(NULLIF(TRIM(tr.full_name), ''), tc.trainer_name) AS resolved_trainer_name
          FROM tuition_contracts tc
          LEFT JOIN students s ON s.id = tc.student_id
+         LEFT JOIN users tr ON tr.id = tc.trainer_id
          WHERE tc.trainer_id = $1
             OR s.trainer_id = $1
             OR LOWER(TRIM(COALESCE(tc.trainer_name, ''))) = LOWER(TRIM($2))
@@ -2345,6 +2384,10 @@ app.post('/api/tuition/contracts', async (req, res) => {
         String(body.notes || '').trim(),
       ]
     );
+
+    if (studentId && startDate) {
+      await pool.query('UPDATE students SET join_date = $1 WHERE id = $2', [startDate, studentId]);
+    }
 
     return res.status(201).json(mapTuitionContractRow(insertRes.rows[0]));
   } catch (err: unknown) {
@@ -2504,6 +2547,15 @@ app.put('/api/tuition/contracts/:id', async (req, res) => {
         id,
       ]
     );
+
+    const resolvedStudentId =
+      body.studentId !== undefined ? body.studentId || null : existing.student_id;
+    if (resolvedStudentId && startDate) {
+      await pool.query('UPDATE students SET join_date = $1 WHERE id = $2', [
+        startDate,
+        resolvedStudentId,
+      ]);
+    }
 
     return res.json(mapTuitionContractRow(updateRes.rows[0]));
   } catch (err: unknown) {

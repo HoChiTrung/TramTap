@@ -40,6 +40,9 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
   const [age, setAge] = useState(initialStudent ? String(initialStudent.age) : '25');
   const [height, setHeight] = useState(initialStudent ? String(initialStudent.height) : '1.70');
   const [phone, setPhone] = useState(initialStudent?.phone || '');
+  const [joinDate, setJoinDate] = useState(
+    initialStudent?.joinDate || initialStudent?.createdAt || new Date().toISOString().split('T')[0]
+  );
   const [healthGoal, setHealthGoal] = useState(initialStudent?.healthGoal || '');
   const [selectedTrainerId, setSelectedTrainerId] = useState(
     initialStudent?.trainerId || currentUser?.id || ''
@@ -226,7 +229,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
           targetDurationWeeks: targetDurationWeeks
             ? Math.max(1, parseInt(targetDurationWeeks, 10))
             : 8,
-          targetVisceralFat: targetVisceralFat ? parseInt(targetVisceralFat, 10) : undefined,
+          targetVisceralFat: targetVisceralFat ? parseFloat(targetVisceralFat) : undefined,
           targetMuscleMass: targetMuscleMass ? parseFloat(targetMuscleMass) : undefined,
           targetWaist: targetWaist ? parseFloat(targetWaist) : undefined,
           totalMealPortions: parsedPortions,
@@ -264,6 +267,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
             avatarUrl: '',
             trainerId: resolvedTrainerId,
             trainerName: resolvedTrainerName,
+            joinDate: joinDate || undefined,
           },
           shouldCreateAccountOnUpgrade
             ? {
@@ -285,6 +289,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
           targetMetrics,
           trainerId: resolvedTrainerId,
           trainerName: resolvedTrainerName,
+          joinDate: joinDate || undefined,
           createAccount: !isTrainingOnlySubmit,
           ...(isTrainingOnlySubmit
             ? {}
@@ -354,8 +359,8 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
             </div>
           </div>
 
-          {/* Age & Height */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Age, Height & Join Date */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Tuổi * [1 - 120]</label>
               <input
@@ -386,6 +391,16 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
                 }`}
               />
               {errors.height && <p className="text-rose-500 text-[10px] mt-0.5">{errors.height}</p>}
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Ngày vào tập</label>
+              <input
+                type="date"
+                value={joinDate}
+                onChange={(e) => setJoinDate(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden font-medium"
+              />
             </div>
           </div>
 
@@ -654,6 +669,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
                   <label className="text-[11px] text-slate-600 font-medium">Mức mỡ nội tạng mục tiêu</label>
                   <input
                     type="number"
+                    step="0.5"
                     min="1"
                     max="30"
                     placeholder="5"
@@ -690,7 +706,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
                         ? Math.max(1, parseInt(targetDurationWeeks, 10))
                         : 8,
                       targetVisceralFat: targetVisceralFat
-                        ? parseInt(targetVisceralFat, 10)
+                        ? parseFloat(targetVisceralFat)
                         : undefined,
                     },
                   },

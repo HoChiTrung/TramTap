@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { StudentProfile, HealthMetricRecord, BodyTypeClassification } from '../../types/health';
 import { useHealth } from '../../context/HealthContext';
 import { calculateHealthScore } from '../../utils/healthCalculations';
@@ -95,6 +95,25 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const subcutaneousFatRef = useRef<HTMLInputElement>(null);
+  const boneCalciumRef = useRef<HTMLInputElement>(null);
+  const bodyWaterRef = useRef<HTMLInputElement>(null);
+  const muscleMassRef = useRef<HTMLInputElement>(null);
+  const bmrRef = useRef<HTMLInputElement>(null);
+  const biologicalAgeRef = useRef<HTMLInputElement>(null);
+  const visceralFatRef = useRef<HTMLInputElement>(null);
+  const notesRef = useRef<HTMLInputElement>(null);
+
+  const handleEnterNext = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    nextRef: React.RefObject<HTMLInputElement | null>
+  ) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      nextRef.current?.focus();
+    }
+  };
+
   const hasPreviewData = Boolean(weight && subcutaneousFat && muscleMass);
 
   // Real-time Preview Calculation (only shown when user starts entering values)
@@ -111,7 +130,7 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
     bodyType,
     bmr: parseInt(bmr, 10) || latestMetric?.bmr || 1500,
     biologicalAge: parseInt(biologicalAge, 10) || latestMetric?.biologicalAge || student.age,
-    visceralFat: parseInt(visceralFat, 10) || latestMetric?.visceralFat || 5,
+    visceralFat: parseFloat(visceralFat) || latestMetric?.visceralFat || 5,
     waist: parseFloat(waist) || 80,
   };
 
@@ -152,8 +171,8 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
     const bioAge = parseInt(biologicalAge, 10);
     if (isNaN(bioAge) || bioAge < 1 || bioAge > 120) newErrors.biologicalAge = 'Từ 1 - 120';
 
-    const visc = parseInt(visceralFat, 10);
-    if (isNaN(visc) || visc < 1 || visc > 30) newErrors.visceralFat = 'Từ 1 - 30';
+    const visc = parseFloat(visceralFat);
+    if (isNaN(visc) || visc < 1 || visc > 30) newErrors.visceralFat = 'Từ 1.0 - 30.0';
 
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);
@@ -175,7 +194,7 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
         bodyType,
         bmr: b,
         biologicalAge: bioAge,
-        visceralFat: visc,
+        visceralFat: parseFloat(visc.toFixed(1)),
         waist: parseFloat(wst.toFixed(1)),
         notes: notes.trim(),
       });
@@ -275,10 +294,12 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
               <input
                 type="text"
                 inputMode="decimal"
+                enterKeyHint="next"
                 autoFocus
                 required
                 placeholder={latestMetric ? `Trước: ${latestMetric.weight}` : 'vd: 62.5'}
                 value={weight}
+                onKeyDown={(e) => handleEnterNext(e, subcutaneousFatRef)}
                 onChange={(e) => {
                   clearFieldError('weight');
                   setWeight(
@@ -302,11 +323,14 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 Mỡ dưới da (%)
               </label>
               <input
+                ref={subcutaneousFatRef}
                 type="text"
                 inputMode="decimal"
+                enterKeyHint="next"
                 required
                 placeholder={latestMetric ? `Trước: ${latestMetric.subcutaneousFat}` : 'vd: 24.5'}
                 value={subcutaneousFat}
+                onKeyDown={(e) => handleEnterNext(e, boneCalciumRef)}
                 onChange={(e) => {
                   clearFieldError('subcutaneousFat');
                   setSubcutaneousFat(
@@ -331,11 +355,14 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 Canxi xương
               </label>
               <input
+                ref={boneCalciumRef}
                 type="text"
                 inputMode="decimal"
+                enterKeyHint="next"
                 required
                 placeholder={latestMetric ? `Trước: ${latestMetric.boneCalcium}` : 'vd: 2.8'}
                 value={boneCalcium}
+                onKeyDown={(e) => handleEnterNext(e, bodyWaterRef)}
                 onChange={(e) => {
                   clearFieldError('boneCalcium');
                   setBoneCalcium(
@@ -361,11 +388,14 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 Lượng nước (%)
               </label>
               <input
+                ref={bodyWaterRef}
                 type="text"
                 inputMode="decimal"
+                enterKeyHint="next"
                 required
                 placeholder={latestMetric ? `Trước: ${latestMetric.bodyWater}` : 'vd: 55.2'}
                 value={bodyWater}
+                onKeyDown={(e) => handleEnterNext(e, muscleMassRef)}
                 onChange={(e) => {
                   clearFieldError('bodyWater');
                   setBodyWater(
@@ -390,11 +420,14 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 Cơ bắp (kg)
               </label>
               <input
+                ref={muscleMassRef}
                 type="text"
                 inputMode="decimal"
+                enterKeyHint="next"
                 required
                 placeholder={latestMetric ? `Trước: ${latestMetric.muscleMass}` : 'vd: 32.5'}
                 value={muscleMass}
+                onKeyDown={(e) => handleEnterNext(e, bmrRef)}
                 onChange={(e) => {
                   clearFieldError('muscleMass');
                   setMuscleMass(
@@ -419,11 +452,14 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 BMR (Kcal)
               </label>
               <input
+                ref={bmrRef}
                 type="text"
                 inputMode="numeric"
+                enterKeyHint="next"
                 required
                 placeholder={latestMetric ? `Trước: ${latestMetric.bmr}` : 'vd: 1450'}
                 value={bmr}
+                onKeyDown={(e) => handleEnterNext(e, biologicalAgeRef)}
                 onChange={(e) => {
                   clearFieldError('bmr');
                   setBmr(formatIntegerOnly(e.target.value, 4));
@@ -441,13 +477,16 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 Tuổi sinh học
               </label>
               <input
+                ref={biologicalAgeRef}
                 type="text"
                 inputMode="numeric"
+                enterKeyHint="next"
                 required
                 placeholder={
                   latestMetric ? `Trước: ${latestMetric.biologicalAge}` : `Tuổi thật: ${student.age}`
                 }
                 value={biologicalAge}
+                onKeyDown={(e) => handleEnterNext(e, visceralFatRef)}
                 onChange={(e) => {
                   clearFieldError('biologicalAge');
                   setBiologicalAge(formatIntegerOnly(e.target.value, 3));
@@ -467,14 +506,23 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 Mỡ nội tạng (Cấp)
               </label>
               <input
+                ref={visceralFatRef}
                 type="text"
-                inputMode="numeric"
+                inputMode="decimal"
+                enterKeyHint="next"
                 required
-                placeholder={latestMetric ? `Trước: ${latestMetric.visceralFat}` : 'vd: 6'}
+                placeholder={latestMetric ? `Trước: ${latestMetric.visceralFat}` : 'vd: 2.5'}
                 value={visceralFat}
+                onKeyDown={(e) => handleEnterNext(e, notesRef)}
                 onChange={(e) => {
                   clearFieldError('visceralFat');
-                  setVisceralFat(formatIntegerOnly(e.target.value, 2));
+                  setVisceralFat(
+                    formatSmartDecimal(e.target.value, visceralFat, {
+                      intDigits: 1,
+                      maxDecimals: 1,
+                      allowExactTen: true,
+                    })
+                  );
                 }}
                 className={`${inputBase} ${
                   errors.visceralFat ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
@@ -488,7 +536,9 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
 
           {/* Compact 1-line Notes */}
           <input
+            ref={notesRef}
             type="text"
+            enterKeyHint="done"
             placeholder="Ghi chú nhanh (không bắt buộc)..."
             value={notes}
             onChange={(e) => setNotes(e.target.value)}

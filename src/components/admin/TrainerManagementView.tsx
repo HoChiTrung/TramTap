@@ -682,6 +682,7 @@ export const TrainerManagementView: React.FC = () => {
                 <thead>
                   <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
                     <th className="py-2 px-3 font-bold">Học Viên</th>
+                    <th className="py-2 px-3 font-bold">Ngày Vào Tập</th>
                     <th className="py-2 px-3 font-bold">Tài Khoản</th>
                     <th className="py-2 px-3 font-bold">HLV Phụ Trách</th>
                     <th className="py-2 px-3 font-bold text-right">Thao Tác</th>
@@ -704,6 +705,11 @@ export const TrainerManagementView: React.FC = () => {
                           {st.phone && (
                             <div className="font-mono text-[11px] text-slate-500">{st.phone}</div>
                           )}
+                        </td>
+                        <td className="py-2 px-3 text-slate-600 font-medium whitespace-nowrap">
+                          {st.joinDate || st.createdAt
+                            ? (st.joinDate || st.createdAt).split('-').reverse().join('/')
+                            : '—'}
                         </td>
                         <td className="py-2 px-3">
                           {stUser ? (

@@ -56,7 +56,12 @@ import {
 type AdminSubTab = 'overview' | 'costs' | 'settings';
 
 export const TuitionDashboardView: React.FC = () => {
-  const { currentUser, isAdmin, students, allStudents, trainers } = useHealth();
+  const { currentUser, isAdmin, students, allStudents, trainers, refreshDatabase } = useHealth();
+
+  const trainerNameById = useMemo(
+    () => new Map(trainers.map((t) => [t.id, t.fullName])),
+    [trainers]
+  );
 
   const [products, setProducts] = useState<HerbalifeProduct[]>([]);
   const [packages, setPackages] = useState<TuitionPackage[]>([]);
@@ -176,7 +181,7 @@ export const TuitionDashboardView: React.FC = () => {
           c.studentName,
           c.phone,
           c.referrerName,
-          c.trainerName,
+          (c.trainerId && trainerNameById.get(c.trainerId)) || c.trainerName,
           c.packageName,
           c.notes,
         ]
@@ -232,8 +237,8 @@ export const TuitionDashboardView: React.FC = () => {
   );
 
   const personAllocationSummary = useMemo(
-    () => computePersonAllocationSummary(filteredContracts),
-    [filteredContracts]
+    () => computePersonAllocationSummary(filteredContracts, trainers),
+    [filteredContracts, trainers]
   );
 
   const suggestedCode = useMemo(() => generateNextStudentCode(contracts), [contracts]);
@@ -259,6 +264,9 @@ export const TuitionDashboardView: React.FC = () => {
       setContracts((prev) =>
         editingId ? prev.map((c) => (c.id === editingId ? saved : c)) : [saved, ...prev]
       );
+      if (saved.studentId && saved.startDate) {
+        refreshDatabase();
+      }
       setActionFeedback({
         type: 'success',
         text: editingId
@@ -517,6 +525,7 @@ export const TuitionDashboardView: React.FC = () => {
       isAdmin,
       totalOperatingCosts,
       periodLabel: selectedMonth === 'ALL' ? 'Tat_Ca' : selectedMonth,
+      trainers,
     });
   };
 
@@ -1057,6 +1066,7 @@ export const TuitionDashboardView: React.FC = () => {
                       <th className="py-2.5 px-3 whitespace-nowrap">HLV dạy</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Người giới thiệu</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Gói tập</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Ngày thêm HĐ</th>
                       <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng học phí</th>
                       <th className="py-2.5 px-3 text-right whitespace-nowrap">
                         Vốn SP (HLV / NGT)
@@ -1100,7 +1110,9 @@ export const TuitionDashboardView: React.FC = () => {
                             </div>
                           </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
-                            <div className="text-slate-800 font-medium">{c.trainerName || '—'}</div>
+                            <div className="text-slate-800 font-medium">
+                              {(c.trainerId && trainerNameById.get(c.trainerId)) || c.trainerName || '—'}
+                            </div>
                             <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                               CK {trainerTier}%
                             </div>
@@ -1118,6 +1130,9 @@ export const TuitionDashboardView: React.FC = () => {
                             <div className="text-[11px] text-slate-500 font-mono tabular-nums">
                               {c.durationMonths} th · {c.startDate || '—'}
                             </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                            {c.startDate ? c.startDate.split('-').reverse().join('/') : '—'}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                             {formatVnd(c.totalAmount)}

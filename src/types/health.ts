@@ -64,6 +64,7 @@ export interface StudentProfile {
   avatarUrl?: string;
   trainerId?: string; // ID của HLV phụ trách học viên này
   trainerName?: string; // Tên của HLV phụ trách
+  joinDate?: string; // Ngày vào tập (YYYY-MM-DD)
   createdAt: string;
 }
 
