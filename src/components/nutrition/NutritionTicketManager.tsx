@@ -11,7 +11,6 @@ import {
   Calendar,
   Sun,
   Sunset,
-  Package,
   Scale,
   RotateCcw,
   Users,
@@ -23,7 +22,6 @@ import {
   Square,
   Layers,
   Eye,
-  X,
 } from 'lucide-react';
 
 interface NutritionTicketManagerProps {
@@ -102,46 +100,32 @@ function buildStudent30DaySlots(studentMeals: MealLog[]): ParsedDaySlot[] {
   return slots;
 }
 
+function isPortionUsed(status: PortionStatus): boolean {
+  return status === 'used' || status === 'takeaway';
+}
+
 function getStudentCardStats(slots: ParsedDaySlot[], totalPortions = 60) {
   let usedPortions = 0;
-  let dineInPortions = 0;
-  let takeawayPortions = 0;
   let activeDays = 0;
-  let weighedNoMealDays = 0;
 
   for (const s of slots) {
-    const mUsed = s.morningStatus === 'used' || s.morningStatus === 'takeaway';
-    const aUsed = s.afternoonStatus === 'used' || s.afternoonStatus === 'takeaway';
-    if (s.morningStatus === 'used') dineInPortions++;
-    if (s.morningStatus === 'takeaway') takeawayPortions++;
-    if (s.afternoonStatus === 'used') dineInPortions++;
-    if (s.afternoonStatus === 'takeaway') takeawayPortions++;
-
+    const mUsed = isPortionUsed(s.morningStatus);
+    const aUsed = isPortionUsed(s.afternoonStatus);
     if (mUsed) usedPortions++;
     if (aUsed) usedPortions++;
-
-    if (mUsed || aUsed) {
-      activeDays++;
-    } else if (s.attendanceStatus === 'weighed_no_meal') {
-      weighedNoMealDays++;
-    }
+    if (mUsed || aUsed) activeDays++;
   }
 
   return {
     totalPortions,
     usedPortions,
     remainingPortions: Math.max(0, totalPortions - usedPortions),
-    dineInPortions,
-    takeawayPortions,
     activeDays,
-    weighedNoMealDays,
   };
 }
 
-function cyclePortionStatus(current: PortionStatus): PortionStatus {
-  if (current === 'none') return 'used';
-  if (current === 'used') return 'takeaway';
-  return 'none';
+function togglePortionStatus(current: PortionStatus): PortionStatus {
+  return isPortionUsed(current) ? 'none' : 'used';
 }
 
 function formatShortDate(isoDate: string): string {
@@ -180,7 +164,6 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
   const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
 
   const [confirmResetStudentId, setConfirmResetStudentId] = useState<string | null>(null);
-  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [inspectCardStudent, setInspectCardStudent] = useState<StudentProfile | null>(null);
   const [dayRangeFilter, setDayRangeFilter] = useState<'COMPACT' | '1-10' | '11-20' | '21-30' | 'ALL'>('COMPACT');
   const cardSectionRef = useRef<HTMLDivElement | null>(null);
@@ -237,20 +220,13 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
     const existingByDate = slots.find(
       (s) =>
         s.date === targetDate &&
-        (s.morningStatus !== 'none' ||
-          s.afternoonStatus !== 'none' ||
-          s.attendanceStatus ||
-          s.note)
+        (isPortionUsed(s.morningStatus) || isPortionUsed(s.afternoonStatus))
     );
     if (existingByDate) return existingByDate;
 
     // 2. Otherwise pick the first empty slot (1..30)
     const firstEmpty = slots.find(
-      (s) =>
-        s.morningStatus === 'none' &&
-        s.afternoonStatus === 'none' &&
-        !s.attendanceStatus &&
-        !s.note
+      (s) => !isPortionUsed(s.morningStatus) && !isPortionUsed(s.afternoonStatus)
     );
     return (
       firstEmpty || {
@@ -274,20 +250,14 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
         const dateSlot = sSlots.find(
           (slot) =>
             slot.date === selectedDate &&
-            (slot.morningStatus !== 'none' ||
-              slot.afternoonStatus !== 'none' ||
-              slot.attendanceStatus ||
-              slot.note)
+            (isPortionUsed(slot.morningStatus) || isPortionUsed(slot.afternoonStatus))
         );
         const metricOnDate = metricByStudentOnDate.get(s.id);
         const morningStatus: PortionStatus = dateSlot?.morningStatus || 'none';
         const afternoonStatus: PortionStatus = dateSlot?.afternoonStatus || 'none';
-        const isWeighedNoMeal =
-          dateSlot?.attendanceStatus === 'weighed_no_meal' &&
-          morningStatus === 'none' &&
-          afternoonStatus === 'none';
-        const isMarkedOnDate =
-          morningStatus !== 'none' || afternoonStatus !== 'none' || isWeighedNoMeal;
+        const morningUsed = isPortionUsed(morningStatus);
+        const afternoonUsed = isPortionUsed(afternoonStatus);
+        const isMarkedOnDate = morningUsed || afternoonUsed;
 
         return {
           student: s,
@@ -297,7 +267,8 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
           metricOnDate,
           morningStatus,
           afternoonStatus,
-          isWeighedNoMeal,
+          morningUsed,
+          afternoonUsed,
           isMarkedOnDate,
         };
       })
@@ -357,49 +328,37 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
     updates: {
       morningStatus?: PortionStatus;
       afternoonStatus?: PortionStatus;
-      attendanceStatus?: 'ate' | 'takeaway' | 'weighed_no_meal';
-      note?: string;
     }
   ) => {
     const slot = resolveSlotForStudentOnDate(studentId, targetDate);
-    const nextMorning =
-      updates.morningStatus !== undefined ? updates.morningStatus : slot.morningStatus;
-    const nextAfternoon =
-      updates.afternoonStatus !== undefined ? updates.afternoonStatus : slot.afternoonStatus;
-    const nextNote =
-      updates.note !== undefined
-        ? updates.note
-        : noteDrafts[`${studentId}-${targetDate}`] ?? slot.note;
-
-    let nextAttendance = updates.attendanceStatus;
-    if (!nextAttendance) {
-      if (nextMorning === 'takeaway' || nextAfternoon === 'takeaway') {
-        nextAttendance = 'takeaway';
-      } else if (nextMorning === 'used' || nextAfternoon === 'used') {
-        nextAttendance = 'ate';
-      }
-    }
+    const nextMorning: PortionStatus =
+      updates.morningStatus !== undefined
+        ? updates.morningStatus
+        : isPortionUsed(slot.morningStatus)
+        ? 'used'
+        : 'none';
+    const nextAfternoon: PortionStatus =
+      updates.afternoonStatus !== undefined
+        ? updates.afternoonStatus
+        : isPortionUsed(slot.afternoonStatus)
+        ? 'used'
+        : 'none';
+    const hasAnyMeal = isPortionUsed(nextMorning) || isPortionUsed(nextAfternoon);
 
     await upsertMealTicket({
       studentId,
       dayNumber: slot.dayNumber,
-      date: targetDate,
+      date: hasAnyMeal ? targetDate : '',
       morningStatus: nextMorning,
       afternoonStatus: nextAfternoon,
-      attendanceStatus: nextAttendance,
-      note: nextNote,
+      attendanceStatus: hasAnyMeal ? 'ate' : undefined,
+      note: '',
     });
   };
 
   // Batch mark multiple selected students at the same time
   const handleBatchMarkSelected = async (
-    preset:
-      | 'BOTH_USED'
-      | 'MORNING_USED'
-      | 'AFTERNOON_USED'
-      | 'MORNING_USED_AFTERNOON_TAKEAWAY'
-      | 'WEIGHED_NO_MEAL'
-      | 'CLEAR_DAY'
+    preset: 'BOTH_USED' | 'MORNING_USED' | 'AFTERNOON_USED' | 'CLEAR_DAY'
   ) => {
     const validStudentIds = selectedStudentIds.filter((id) => mealTicketStudentIdSet.has(id));
     if (validStudentIds.length === 0) return;
@@ -417,7 +376,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
             morningStatus: 'used',
             afternoonStatus: 'used',
             attendanceStatus: 'ate',
-            note: 'Dùng đủ 2 bữa Sáng + Chiều',
+            note: '',
           });
         } else if (preset === 'MORNING_USED') {
           await upsertMealTicket({
@@ -425,39 +384,19 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
             dayNumber: slot.dayNumber,
             date: selectedDate,
             morningStatus: 'used',
-            afternoonStatus: slot.afternoonStatus,
+            afternoonStatus: isPortionUsed(slot.afternoonStatus) ? 'used' : 'none',
             attendanceStatus: 'ate',
-            note: slot.note || 'Đã dùng bữa Sáng tại chỗ',
+            note: '',
           });
         } else if (preset === 'AFTERNOON_USED') {
           await upsertMealTicket({
             studentId,
             dayNumber: slot.dayNumber,
             date: selectedDate,
-            morningStatus: slot.morningStatus,
+            morningStatus: isPortionUsed(slot.morningStatus) ? 'used' : 'none',
             afternoonStatus: 'used',
             attendanceStatus: 'ate',
-            note: slot.note || 'Đã dùng bữa Chiều tại chỗ',
-          });
-        } else if (preset === 'MORNING_USED_AFTERNOON_TAKEAWAY') {
-          await upsertMealTicket({
-            studentId,
-            dayNumber: slot.dayNumber,
-            date: selectedDate,
-            morningStatus: 'used',
-            afternoonStatus: 'takeaway',
-            attendanceStatus: 'takeaway',
-            note: 'Ăn Sáng tại chỗ + Mang về Chiều cho hôm sau',
-          });
-        } else if (preset === 'WEIGHED_NO_MEAL') {
-          await upsertMealTicket({
-            studentId,
-            dayNumber: slot.dayNumber,
-            date: selectedDate,
-            morningStatus: 'none',
-            afternoonStatus: 'none',
-            attendanceStatus: 'weighed_no_meal',
-            note: 'Cân chỉ số - Không dùng bữa ăn',
+            note: '',
           });
         } else if (preset === 'CLEAR_DAY') {
           await upsertMealTicket({
@@ -472,7 +411,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
         }
       }
       setBatchFeedback(
-        `Đã cập nhật phiếu ăn ngày ${selectedDate} cho ${validStudentIds.length} học viên cùng lúc!`
+        `Đã cập nhật phiếu ăn ngày ${formatShortDate(selectedDate)} cho ${validStudentIds.length} học viên!`
       );
       setTimeout(() => setBatchFeedback(null), 3500);
     } finally {
@@ -483,29 +422,23 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
   const handleSlotToggle = async (
     studentId: string,
     slot: ParsedDaySlot,
-    period: 'morning' | 'afternoon',
-    explicitStatus?: PortionStatus
+    period: 'morning' | 'afternoon'
   ) => {
-    const nextMorning =
+    const nextMorning: PortionStatus =
       period === 'morning'
-        ? explicitStatus !== undefined
-          ? explicitStatus
-          : cyclePortionStatus(slot.morningStatus)
-        : slot.morningStatus;
-    const nextAfternoon =
+        ? togglePortionStatus(slot.morningStatus)
+        : isPortionUsed(slot.morningStatus)
+        ? 'used'
+        : 'none';
+    const nextAfternoon: PortionStatus =
       period === 'afternoon'
-        ? explicitStatus !== undefined
-          ? explicitStatus
-          : cyclePortionStatus(slot.afternoonStatus)
-        : slot.afternoonStatus;
+        ? togglePortionStatus(slot.afternoonStatus)
+        : isPortionUsed(slot.afternoonStatus)
+        ? 'used'
+        : 'none';
 
-    const slotDate = slot.date || selectedDate || todayIso;
-    const nextAttendance =
-      nextMorning === 'none' && nextAfternoon === 'none'
-        ? undefined
-        : nextMorning === 'takeaway' || nextAfternoon === 'takeaway'
-        ? 'takeaway'
-        : 'ate';
+    const hasAnyMeal = isPortionUsed(nextMorning) || isPortionUsed(nextAfternoon);
+    const slotDate = hasAnyMeal ? slot.date || selectedDate || todayIso : '';
 
     await upsertMealTicket({
       studentId,
@@ -513,8 +446,8 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
       date: slotDate,
       morningStatus: nextMorning,
       afternoonStatus: nextAfternoon,
-      attendanceStatus: nextAttendance,
-      note: nextMorning === 'none' && nextAfternoon === 'none' ? '' : slot.note,
+      attendanceStatus: hasAnyMeal ? 'ate' : undefined,
+      note: '',
     });
   };
 
@@ -525,23 +458,14 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
   }, [activeCardStudent, meals]);
 
   const compactStudentSlots = useMemo(() => {
-    const usedOrNoted = activeStudentSlots.filter(
-      (s) =>
-        s.morningStatus !== 'none' ||
-        s.afternoonStatus !== 'none' ||
-        Boolean(s.attendanceStatus) ||
-        Boolean(s.note)
+    const usedSlots = activeStudentSlots.filter(
+      (s) => isPortionUsed(s.morningStatus) || isPortionUsed(s.afternoonStatus)
     );
     const emptySlots = activeStudentSlots.filter(
-      (s) =>
-        s.morningStatus === 'none' &&
-        s.afternoonStatus === 'none' &&
-        !s.attendanceStatus &&
-        !s.note
+      (s) => !isPortionUsed(s.morningStatus) && !isPortionUsed(s.afternoonStatus)
     );
-    const nextUpcoming = emptySlots.slice(0, usedOrNoted.length === 0 ? 6 : 3);
-    const combined = [...usedOrNoted, ...nextUpcoming].sort((a, b) => a.dayNumber - b.dayNumber);
-    return combined;
+    const nextUpcoming = emptySlots.slice(0, usedSlots.length === 0 ? 6 : 3);
+    return [...usedSlots, ...nextUpcoming].sort((a, b) => a.dayNumber - b.dayNumber);
   }, [activeStudentSlots]);
 
   const visibleStudentSlots = useMemo(() => {
@@ -605,8 +529,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                   )}
                 </div>
                 <p className="hidden sm:block text-xs text-slate-500 mt-0.5">
-                  Chọn nhiều học viên để đánh phiếu đồng loạt chỉ với 1 cú nhấp chuột, hoặc bấm trực tiếp vào cột{' '}
-                  <strong>Sáng / Chiều</strong> của từng học viên trên cùng một màn hình.
+                  Chạm <strong>Sáng / Chiều</strong> để tính bữa ăn (ăn thì đánh, không thì bỏ trống), hoặc chọn nhiều học viên để đánh hàng loạt.
                 </p>
               </div>
             </div>
@@ -787,7 +710,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
               </div>
             )}
 
-            {/* Row 2: Clean Grid of Batch Action Buttons */}
+            {/* Row 2: Compact Grid of Batch Action Buttons */}
             <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 pt-2 border-t border-emerald-200/70 text-[11px] sm:text-xs">
               <button
                 type="button"
@@ -796,7 +719,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                 className="col-span-2 sm:col-span-1 px-3 py-2 sm:py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-bold transition-colors cursor-pointer shadow-2xs flex items-center justify-center space-x-1.5"
               >
                 <Check className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
-                <span>Đủ Sáng + Chiều (Tại chỗ)</span>
+                <span>Đủ Sáng + Chiều</span>
               </button>
 
               <button
@@ -806,7 +729,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                 className="px-2.5 py-2 sm:py-1.5 rounded-xl bg-white hover:bg-emerald-50 disabled:opacity-40 text-emerald-800 border border-emerald-300 font-bold transition-colors cursor-pointer flex items-center justify-center space-x-1"
               >
                 <Sun className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                <span className="truncate">+ Sáng (Tại chỗ)</span>
+                <span>+ Sáng</span>
               </button>
 
               <button
@@ -816,26 +739,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                 className="px-2.5 py-2 sm:py-1.5 rounded-xl bg-white hover:bg-indigo-50 disabled:opacity-40 text-indigo-800 border border-indigo-300 font-bold transition-colors cursor-pointer flex items-center justify-center space-x-1"
               >
                 <Sunset className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                <span className="truncate">+ Chiều (Tại chỗ)</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={selectedStudentIds.length === 0 || isBatchProcessing}
-                onClick={() => handleBatchMarkSelected('MORNING_USED_AFTERNOON_TAKEAWAY')}
-                className="px-2.5 py-2 sm:py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white font-bold transition-colors cursor-pointer flex items-center justify-center space-x-1"
-              >
-                <Package className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Sáng + Mang về</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={selectedStudentIds.length === 0 || isBatchProcessing}
-                onClick={() => handleBatchMarkSelected('WEIGHED_NO_MEAL')}
-                className="px-2.5 py-2 sm:py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:opacity-40 text-white font-bold transition-colors cursor-pointer flex items-center justify-center truncate"
-              >
-                ⚖️ Cân - Không ăn
+                <span>+ Chiều</span>
               </button>
 
               <button
@@ -844,7 +748,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                 onClick={() => handleBatchMarkSelected('CLEAR_DAY')}
                 className="col-span-2 sm:col-span-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-700 border border-rose-200 font-bold transition-colors cursor-pointer flex items-center justify-center"
               >
-                Xóa chấm ngày này
+                Bỏ chấm ngày này
               </button>
             </div>
           </div>
@@ -874,26 +778,16 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
             <>
               {/* MOBILE MINIMALIST LIST (< md) */}
               <div className="md:hidden space-y-2">
-                <div className="flex items-center justify-between px-1 text-[10.5px] text-slate-500">
-                  <span>Chạm <strong>Sáng / Chiều</strong> để đổi: Tại chỗ ✓ → Mang về 🥡 → Trống</span>
-                </div>
-
                 {enrichedStudentRows.map(
                   ({
                     student: s,
                     stats: sStats,
-                    dateSlot,
                     metricOnDate,
-                    morningStatus,
-                    afternoonStatus,
-                    isWeighedNoMeal,
+                    morningUsed,
+                    afternoonUsed,
                   }) => {
                     const isChecked = selectedStudentIds.includes(s.id);
-                    const isBothUsed = morningStatus === 'used' && afternoonStatus === 'used';
-                    const currentNote =
-                      noteDrafts[`${s.id}-${selectedDate}`] !== undefined
-                        ? noteDrafts[`${s.id}-${selectedDate}`]
-                        : dateSlot?.note || '';
+                    const isBothUsed = morningUsed && afternoonUsed;
 
                     return (
                       <div
@@ -928,11 +822,6 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                                 {metricOnDate && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
                                     {metricOnDate.weight}kg
-                                  </span>
-                                )}
-                                {isWeighedNoMeal && (
-                                  <span className="px-1.5 py-0.5 rounded-md bg-slate-800 text-white text-[10px] font-bold shrink-0">
-                                    Không ăn
                                   </span>
                                 )}
                               </div>
@@ -971,62 +860,36 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                         <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5">
                           <button
                             type="button"
-                            onClick={() => {
-                              const nextStatus = cyclePortionStatus(morningStatus);
+                            onClick={() =>
                               handleQuickMarkOnDate(s.id, selectedDate, {
-                                morningStatus: nextStatus,
-                                note:
-                                  nextStatus === 'takeaway'
-                                    ? currentNote || 'Mang khẩu phần Sáng về'
-                                    : currentNote,
-                              });
-                            }}
+                                morningStatus: morningUsed ? 'none' : 'used',
+                              })
+                            }
                             className={`h-8 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                              morningStatus === 'used'
+                              morningUsed
                                 ? 'bg-emerald-600 text-white border-emerald-600'
-                                : morningStatus === 'takeaway'
-                                ? 'bg-amber-500 text-white border-amber-500'
                                 : 'bg-slate-50 text-slate-600 border-slate-200'
                             }`}
                           >
                             <Sun className="w-3 h-3 shrink-0" />
-                            <span>
-                              {morningStatus === 'used'
-                                ? 'Sáng ✓'
-                                : morningStatus === 'takeaway'
-                                ? 'Sáng 🥡'
-                                : 'Sáng'}
-                            </span>
+                            <span>{morningUsed ? 'Sáng ✓' : 'Sáng'}</span>
                           </button>
 
                           <button
                             type="button"
-                            onClick={() => {
-                              const nextStatus = cyclePortionStatus(afternoonStatus);
+                            onClick={() =>
                               handleQuickMarkOnDate(s.id, selectedDate, {
-                                afternoonStatus: nextStatus,
-                                note:
-                                  nextStatus === 'takeaway'
-                                    ? currentNote || 'Mang khẩu phần Chiều về hôm sau'
-                                    : currentNote,
-                              });
-                            }}
+                                afternoonStatus: afternoonUsed ? 'none' : 'used',
+                              })
+                            }
                             className={`h-8 px-2 rounded-lg border text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                              afternoonStatus === 'used'
+                              afternoonUsed
                                 ? 'bg-emerald-600 text-white border-emerald-600'
-                                : afternoonStatus === 'takeaway'
-                                ? 'bg-amber-500 text-white border-amber-500'
                                 : 'bg-slate-50 text-slate-600 border-slate-200'
                             }`}
                           >
                             <Sunset className="w-3 h-3 shrink-0" />
-                            <span>
-                              {afternoonStatus === 'used'
-                                ? 'Chiều ✓'
-                                : afternoonStatus === 'takeaway'
-                                ? 'Chiều 🥡'
-                                : 'Chiều'}
-                            </span>
+                            <span>{afternoonUsed ? 'Chiều ✓' : 'Chiều'}</span>
                           </button>
 
                           <button
@@ -1035,8 +898,6 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                               handleQuickMarkOnDate(s.id, selectedDate, {
                                 morningStatus: isBothUsed ? 'none' : 'used',
                                 afternoonStatus: isBothUsed ? 'none' : 'used',
-                                attendanceStatus: isBothUsed ? undefined : 'ate',
-                                note: isBothUsed ? '' : 'Dùng đủ 2 bữa Sáng + Chiều',
                               })
                             }
                             className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
@@ -1054,288 +915,199 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                 )}
               </div>
 
-              {/* DESKTOP FULL TABLE (>= md) */}
+              {/* DESKTOP STREAMLINED TABLE (>= md) */}
               <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-2xl">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-slate-100/90 text-slate-700 border-b border-slate-200">
-                    <th className="py-3 px-3 w-10 text-center">
-                      <button
-                        type="button"
-                        onClick={handleToggleSelectAllVisible}
-                        className="inline-flex items-center justify-center cursor-pointer"
-                        title="Chọn / Bỏ chọn tất cả"
-                      >
-                        {allVisibleSelected ? (
-                          <CheckSquare className="w-4 h-4 text-emerald-600" />
-                        ) : (
-                          <Square className="w-4 h-4 text-slate-400" />
-                        )}
-                      </button>
-                    </th>
-                    <th className="py-3 px-3 font-extrabold">Học Viên &amp; Cân Đo Ngày {formatShortDate(selectedDate)}</th>
-                    <th className="py-3 px-3 font-extrabold">Tiến Độ Thẻ 30 Ngày</th>
-                    <th className="py-3 px-3 font-extrabold text-center">Khẩu Phần Sáng</th>
-                    <th className="py-3 px-3 font-extrabold text-center">Khẩu Phần Chiều</th>
-                    <th className="py-3 px-3 font-extrabold">Đánh Nhanh / Ghi Chú</th>
-                    <th className="py-3 px-3 font-extrabold text-right">Thẻ 30 Ngày</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {enrichedStudentRows.map(
-                    ({
-                      student: s,
-                      stats: sStats,
-                      dateSlot,
-                      metricOnDate,
-                      morningStatus,
-                      afternoonStatus,
-                      isWeighedNoMeal,
-                    }) => {
-                      const isChecked = selectedStudentIds.includes(s.id);
-                      const isCurrentCard = activeCardStudent?.id === s.id;
-                      const currentNote =
-                        noteDrafts[`${s.id}-${selectedDate}`] !== undefined
-                          ? noteDrafts[`${s.id}-${selectedDate}`]
-                          : dateSlot?.note || '';
-
-                      return (
-                        <tr
-                          key={s.id}
-                          className={`transition-colors ${
-                            isChecked
-                              ? 'bg-emerald-50/60'
-                              : isCurrentCard
-                              ? 'bg-slate-50/90'
-                              : 'hover:bg-slate-50/60'
-                          }`}
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-100/90 text-slate-700 border-b border-slate-200">
+                      <th className="py-2.5 px-3 w-10 text-center">
+                        <button
+                          type="button"
+                          onClick={handleToggleSelectAllVisible}
+                          className="inline-flex items-center justify-center cursor-pointer"
+                          title="Chọn / Bỏ chọn tất cả"
                         >
-                          {/* Checkbox */}
-                          <td className="py-3 px-3 text-center">
-                            <button
-                              type="button"
-                              onClick={() => toggleSelectStudentId(s.id)}
-                              className="inline-flex items-center justify-center cursor-pointer"
-                            >
-                              {isChecked ? (
-                                <CheckSquare className="w-4 h-4 text-emerald-600" />
-                              ) : (
-                                <Square className="w-4 h-4 text-slate-300 hover:text-slate-500" />
-                              )}
-                            </button>
-                          </td>
+                          {allVisibleSelected ? (
+                            <CheckSquare className="w-4 h-4 text-emerald-600" />
+                          ) : (
+                            <Square className="w-4 h-4 text-slate-400" />
+                          )}
+                        </button>
+                      </th>
+                      <th className="py-2.5 px-3 font-extrabold">
+                        Học Viên · Ngày {formatShortDate(selectedDate)}
+                      </th>
+                      <th className="py-2.5 px-3 font-extrabold">Số Bữa Đã Dùng</th>
+                      <th className="py-2.5 px-3 font-extrabold text-center">Bữa Sáng</th>
+                      <th className="py-2.5 px-3 font-extrabold text-center">Bữa Chiều</th>
+                      <th className="py-2.5 px-3 font-extrabold text-right">Thao Tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {enrichedStudentRows.map(
+                      ({
+                        student: s,
+                        stats: sStats,
+                        dateSlot,
+                        metricOnDate,
+                        morningUsed,
+                        afternoonUsed,
+                      }) => {
+                        const isChecked = selectedStudentIds.includes(s.id);
+                        const isCurrentCard = activeCardStudent?.id === s.id;
+                        const isBothUsed = morningUsed && afternoonUsed;
 
-                          {/* Student Name & Weigh-in Info */}
-                          <td className="py-3 px-3">
-                            <div className="font-extrabold text-slate-900 text-xs sm:text-sm">
-                              {s.fullName}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500">
-                              <span className="font-mono">{s.phone}</span>
-                              {metricOnDate ? (
-                                <span className="px-2 py-0.2 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center">
-                                  <Scale className="w-3 h-3 mr-1" />
-                                  Đã cân: {metricOnDate.weight}kg • Mỡ nội tạng {metricOnDate.visceralFat}
-                                </span>
-                              ) : (
-                                <span className="text-[10px] text-slate-400">
-                                  Chưa cân ngày {formatShortDate(selectedDate)}
-                                </span>
-                              )}
-                            </div>
-                          </td>
+                        return (
+                          <tr
+                            key={s.id}
+                            className={`transition-colors ${
+                              isChecked
+                                ? 'bg-emerald-50/60'
+                                : isCurrentCard
+                                ? 'bg-slate-50/90'
+                                : 'hover:bg-slate-50/60'
+                            }`}
+                          >
+                            {/* Checkbox */}
+                            <td className="py-2.5 px-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => toggleSelectStudentId(s.id)}
+                                className="inline-flex items-center justify-center cursor-pointer"
+                              >
+                                {isChecked ? (
+                                  <CheckSquare className="w-4 h-4 text-emerald-600" />
+                                ) : (
+                                  <Square className="w-4 h-4 text-slate-300 hover:text-slate-500" />
+                                )}
+                              </button>
+                            </td>
 
-                          {/* 30-Day Progress */}
-                          <td className="py-3 px-3">
-                            <div className="flex items-center justify-between text-[11px] font-bold mb-1">
-                              <span className="text-emerald-800">
-                                Đã dùng: {sStats.usedPortions}/{sStats.totalPortions}
-                              </span>
-                              <span className="text-orange-700">
-                                Còn {sStats.remainingPortions}
-                              </span>
-                            </div>
-                            <div className="w-32 bg-slate-100 h-2 rounded-full overflow-hidden">
-                              <div
-                                className="bg-emerald-600 h-full rounded-full transition-all"
-                                style={{
-                                  width: `${Math.min(100, Math.round((sStats.usedPortions / Math.max(1, sStats.totalPortions)) * 100))}%`,
-                                }}
-                              />
-                            </div>
-                            <div className="flex items-center justify-between text-[10px] text-slate-500 mt-0.5">
-                              <span>Gói {sStats.totalPortions} phần</span>
+                            {/* Student Name & Weigh-in Info */}
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-2">
+                                <span className="font-extrabold text-slate-900 text-xs sm:text-sm">
+                                  {s.fullName}
+                                </span>
+                                {metricOnDate && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center">
+                                    <Scale className="w-3 h-3 mr-1" />
+                                    {metricOnDate.weight}kg
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                                {s.phone}
+                              </div>
+                            </td>
+
+                            {/* Progress */}
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center justify-between text-[11px] font-bold mb-1 max-w-[150px]">
+                                <span className="text-emerald-800 tabular-nums">
+                                  {sStats.usedPortions}/{sStats.totalPortions} bữa
+                                </span>
+                                <span className="text-orange-700 tabular-nums">
+                                  Còn {sStats.remainingPortions}
+                                </span>
+                              </div>
+                              <div className="w-36 bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                                <div
+                                  className="bg-emerald-600 h-full rounded-full transition-all"
+                                  style={{
+                                    width: `${Math.min(100, Math.round((sStats.usedPortions / Math.max(1, sStats.totalPortions)) * 100))}%`,
+                                  }}
+                                />
+                              </div>
                               {dateSlot && (
-                                <span>
-                                  Ngày <strong>{dateSlot.dayNumber}/30</strong>
-                                </span>
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  Ngày {dateSlot.dayNumber}/30
+                                </div>
                               )}
-                            </div>
-                          </td>
+                            </td>
 
-                          {/* Morning Portion Buttons */}
-                          <td className="py-3 px-3 text-center">
-                            <div className="inline-flex items-center bg-slate-100 rounded-xl p-0.5 border border-slate-200 gap-0.5">
+                            {/* Morning 1-Click Toggle */}
+                            <td className="py-2.5 px-3 text-center">
                               <button
                                 type="button"
                                 onClick={() =>
                                   handleQuickMarkOnDate(s.id, selectedDate, {
-                                    morningStatus: morningStatus === 'used' ? 'none' : 'used',
+                                    morningStatus: morningUsed ? 'none' : 'used',
                                   })
                                 }
-                                className={`px-2 py-1 rounded-lg text-[10.5px] font-bold transition-colors cursor-pointer ${
-                                  morningStatus === 'used'
-                                    ? 'bg-emerald-600 text-white shadow-2xs'
-                                    : 'text-slate-600 hover:bg-white'
+                                className={`min-w-[92px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                                  morningUsed
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                    : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
                                 }`}
                               >
-                                ✓ Tại chỗ
+                                <Sun className="w-3.5 h-3.5 shrink-0" />
+                                <span>{morningUsed ? 'Sáng ✓' : 'Sáng'}</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleQuickMarkOnDate(s.id, selectedDate, {
-                                    morningStatus:
-                                      morningStatus === 'takeaway' ? 'none' : 'takeaway',
-                                    note:
-                                      morningStatus === 'takeaway'
-                                        ? currentNote
-                                        : currentNote || 'Mang khẩu phần Sáng về',
-                                  })
-                                }
-                                className={`px-2 py-1 rounded-lg text-[10.5px] font-bold transition-colors cursor-pointer ${
-                                  morningStatus === 'takeaway'
-                                    ? 'bg-amber-500 text-white shadow-2xs'
-                                    : 'text-slate-600 hover:bg-white'
-                                }`}
-                              >
-                                🥡 Mang về
-                              </button>
-                            </div>
-                          </td>
+                            </td>
 
-                          {/* Afternoon Portion Buttons */}
-                          <td className="py-3 px-3 text-center">
-                            <div className="inline-flex items-center bg-slate-100 rounded-xl p-0.5 border border-slate-200 gap-0.5">
+                            {/* Afternoon 1-Click Toggle */}
+                            <td className="py-2.5 px-3 text-center">
                               <button
                                 type="button"
                                 onClick={() =>
                                   handleQuickMarkOnDate(s.id, selectedDate, {
-                                    afternoonStatus: afternoonStatus === 'used' ? 'none' : 'used',
+                                    afternoonStatus: afternoonUsed ? 'none' : 'used',
                                   })
                                 }
-                                className={`px-2 py-1 rounded-lg text-[10.5px] font-bold transition-colors cursor-pointer ${
-                                  afternoonStatus === 'used'
-                                    ? 'bg-emerald-600 text-white shadow-2xs'
-                                    : 'text-slate-600 hover:bg-white'
+                                className={`min-w-[92px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                                  afternoonUsed
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                    : 'bg-slate-50 hover:bg-slate-100 text-slate-600 border-slate-200'
                                 }`}
                               >
-                                ✓ Tại chỗ
+                                <Sunset className="w-3.5 h-3.5 shrink-0" />
+                                <span>{afternoonUsed ? 'Chiều ✓' : 'Chiều'}</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleQuickMarkOnDate(s.id, selectedDate, {
-                                    afternoonStatus:
-                                      afternoonStatus === 'takeaway' ? 'none' : 'takeaway',
-                                    note:
-                                      afternoonStatus === 'takeaway'
-                                        ? currentNote
-                                        : currentNote || 'Mang khẩu phần Chiều về hôm sau',
-                                  })
-                                }
-                                className={`px-2 py-1 rounded-lg text-[10.5px] font-bold transition-colors cursor-pointer ${
-                                  afternoonStatus === 'takeaway'
-                                    ? 'bg-amber-500 text-white shadow-2xs'
-                                    : 'text-slate-600 hover:bg-white'
-                                }`}
-                              >
-                                🥡 Mang về
-                              </button>
-                            </div>
-                          </td>
+                            </td>
 
-                          {/* Quick 1-Click & Note */}
-                          <td className="py-3 px-3">
-                            <div className="flex flex-wrap items-center gap-1 mb-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleQuickMarkOnDate(s.id, selectedDate, {
-                                    morningStatus: 'used',
-                                    afternoonStatus: 'used',
-                                    attendanceStatus: 'ate',
-                                    note: 'Dùng đủ 2 bữa Sáng + Chiều',
-                                  })
-                                }
-                                className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10px] cursor-pointer"
-                              >
-                                ✓ Đủ 2 bữa
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleQuickMarkOnDate(s.id, selectedDate, {
-                                    morningStatus: 'none',
-                                    afternoonStatus: 'none',
-                                    attendanceStatus: 'weighed_no_meal',
-                                    note: 'Cân chỉ số - Không dùng bữa ăn',
-                                  })
-                                }
-                                className={`px-2 py-0.5 rounded-md border font-bold text-[10px] cursor-pointer ${
-                                  isWeighedNoMeal
-                                    ? 'bg-slate-800 text-white border-slate-800'
-                                    : 'bg-white hover:bg-slate-100 text-slate-600 border-slate-200'
-                                }`}
-                              >
-                                ⚖️ Không ăn
-                              </button>
-                            </div>
-                            <input
-                              type="text"
-                              placeholder="Ghi chú..."
-                              value={currentNote}
-                              onChange={(e) =>
-                                setNoteDrafts((prev) => ({
-                                  ...prev,
-                                  [`${s.id}-${selectedDate}`]: e.target.value,
-                                }))
-                              }
-                              onBlur={() => {
-                                if (currentNote !== (dateSlot?.note || '')) {
-                                  handleQuickMarkOnDate(s.id, selectedDate, {
-                                    note: currentNote,
-                                  });
-                                }
-                              }}
-                              className="w-full max-w-[180px] px-2 py-1 bg-white border border-slate-200 rounded-lg text-[10.5px] text-slate-700 outline-hidden focus:border-emerald-500"
-                            />
-                          </td>
-
-                          {/* Inspect 30-Day Card Button */}
-                          <td className="py-3 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setInspectCardStudent(s);
-                                setSelectedStudent(s);
-                              }}
-                              className={`inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer ${
-                                activeCardStudent?.id === s.id
-                                  ? 'bg-emerald-600 text-white border-emerald-600'
-                                  : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
-                              }`}
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Phiếu 30 ngày</span>
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    }
-                  )}
-                </tbody>
-              </table>
+                            {/* Quick Both + Inspect 30-Day Card */}
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuickMarkOnDate(s.id, selectedDate, {
+                                      morningStatus: isBothUsed ? 'none' : 'used',
+                                      afternoonStatus: isBothUsed ? 'none' : 'used',
+                                    })
+                                  }
+                                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer ${
+                                    isBothUsed
+                                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                                  }`}
+                                >
+                                  {isBothUsed ? '✓ Đủ 2 bữa' : 'Đủ 2 bữa'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setInspectCardStudent(s);
+                                    setSelectedStudent(s);
+                                  }}
+                                  className={`inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-colors cursor-pointer ${
+                                    activeCardStudent?.id === s.id
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                                  }`}
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Phiếu 30 ngày</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      }
+                    )}
+                  </tbody>
+                </table>
               </div>
             </>
           )}
@@ -1364,8 +1136,8 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
               </div>
               <p className="text-xs text-slate-500 mt-1">
                 {mode === 'trainer'
-                  ? 'Bấm trực tiếp vào ô Sáng hoặc Chiều của từng ngày (1 → 30) để đánh dấu: Đã dùng tại chỗ (✓) → Mang về (🥡) → Chưa dùng.'
-                  : `Theo dõi tiến độ sử dụng Phiếu Ăn 30 Ngày (Gói ${activeStats.totalPortions} khẩu phần do Huấn luyện viên xác nhận).`}
+                  ? 'Bấm trực tiếp vào ô Sáng hoặc Chiều của từng ngày (1 → 30) để đánh hoặc bỏ đánh phiếu bữa ăn.'
+                  : `Theo dõi tiến độ sử dụng Phiếu Ăn 30 Ngày (Gói ${activeStats.totalPortions} bữa do Huấn luyện viên xác nhận).`}
               </p>
             </div>
 
@@ -1464,48 +1236,27 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
             )}
           </div>
 
-          {/* Summary Progress Bar & Counters */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          {/* Summary Progress Bar & Counters (2 streamlined KPI cards) */}
+          <div className="grid grid-cols-2 gap-3 text-xs">
             <div className="p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200">
               <div className="text-[11px] text-emerald-800 font-semibold">Đã Sử Dụng</div>
-              <div className="text-xl font-black text-emerald-950 mt-0.5">
+              <div className="text-xl font-black text-emerald-950 mt-0.5 tabular-nums">
                 {activeStats.usedPortions} / {activeStats.totalPortions}{' '}
-                <span className="text-xs font-bold text-emerald-700">khẩu phần</span>
+                <span className="text-xs font-bold text-emerald-700">bữa</span>
               </div>
               <div className="text-[10.5px] text-emerald-700 mt-0.5">
-                Tương đương {activeStats.activeDays}/30 ngày có ăn
+                {activeStats.activeDays}/30 ngày có đánh phiếu
               </div>
             </div>
 
             <div className="p-3.5 rounded-2xl bg-orange-50/80 border border-orange-200">
-              <div className="text-[11px] text-orange-800 font-semibold">Khẩu Phần Còn Lại</div>
-              <div className="text-xl font-black text-orange-950 mt-0.5">
+              <div className="text-[11px] text-orange-800 font-semibold">Còn Lại</div>
+              <div className="text-xl font-black text-orange-950 mt-0.5 tabular-nums">
                 {activeStats.remainingPortions}{' '}
-                <span className="text-xs font-bold text-orange-700">khẩu phần</span>
+                <span className="text-xs font-bold text-orange-700">bữa</span>
               </div>
               <div className="text-[10.5px] text-orange-700 mt-0.5">
-                Gói đăng ký: {activeStats.totalPortions} khẩu phần
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-blue-50/80 border border-blue-200">
-              <div className="text-[11px] text-blue-800 font-semibold">Phân Loại Thực Tế</div>
-              <div className="text-sm font-black text-blue-950 mt-1">
-                ✓ Tại chỗ: {activeStats.dineInPortions} • 🥡 Mang về: {activeStats.takeawayPortions}
-              </div>
-              <div className="text-[10.5px] text-blue-700 mt-0.5">
-                Linh hoạt ăn tại CLB hoặc mang về
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
-              <div className="text-[11px] text-slate-600 font-semibold">Chỉ Cân - Không Ăn</div>
-              <div className="text-xl font-black text-slate-900 mt-0.5">
-                {activeStats.weighedNoMealDays}{' '}
-                <span className="text-xs font-bold text-slate-500">lần</span>
-              </div>
-              <div className="text-[10.5px] text-slate-500 mt-0.5">
-                Không trừ vào khẩu phần phiếu ăn
+                Gói đăng ký: {activeStats.totalPortions} bữa
               </div>
             </div>
           </div>
@@ -1541,15 +1292,11 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
             <div className="flex flex-wrap items-center gap-3">
               <span className="inline-flex items-center space-x-1 text-emerald-800 font-bold">
                 <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600 inline-block"></span>
-                <span>✓ Tại chỗ</span>
-              </span>
-              <span className="inline-flex items-center space-x-1 text-amber-800 font-bold">
-                <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 inline-block"></span>
-                <span>🥡 Mang về</span>
+                <span>✓ Đã đánh phiếu</span>
               </span>
               <span className="inline-flex items-center space-x-1 text-slate-500 font-medium">
                 <span className="w-2.5 h-2.5 rounded-xs bg-white border border-slate-300 inline-block"></span>
-                <span>Trống</span>
+                <span>Chưa đánh</span>
               </span>
             </div>
           </div>
@@ -1557,12 +1304,10 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
           {/* Compact 30-Day Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-2">
             {visibleStudentSlots.map((slot) => {
-              const hasAnyUsed =
-                slot.morningStatus !== 'none' || slot.afternoonStatus !== 'none';
-              const isBothDone =
-                slot.morningStatus !== 'none' && slot.afternoonStatus !== 'none';
-              const isWeighedNoMeal =
-                slot.attendanceStatus === 'weighed_no_meal' && !hasAnyUsed;
+              const morningUsed = isPortionUsed(slot.morningStatus);
+              const afternoonUsed = isPortionUsed(slot.afternoonStatus);
+              const hasAnyUsed = morningUsed || afternoonUsed;
+              const isBothDone = morningUsed && afternoonUsed;
 
               return (
                 <div
@@ -1571,9 +1316,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                     isBothDone
                       ? 'bg-emerald-50/60 border-emerald-300'
                       : hasAnyUsed
-                      ? 'bg-amber-50/40 border-amber-300'
-                      : isWeighedNoMeal
-                      ? 'bg-slate-100 border-slate-300'
+                      ? 'bg-emerald-50/25 border-emerald-200'
                       : 'bg-white border-slate-200/90 hover:border-slate-300'
                   }`}
                 >
@@ -1583,7 +1326,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                       <span className="font-extrabold text-slate-900 text-[11px] whitespace-nowrap">
                         Ngày {slot.dayNumber}
                       </span>
-                      {slot.date ? (
+                      {slot.date && hasAnyUsed ? (
                         <span className="text-[9.5px] font-mono font-bold px-1 py-0.2 rounded bg-slate-100 text-slate-700">
                           {formatShortDate(slot.date)}
                         </span>
@@ -1592,7 +1335,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                       )}
                     </div>
 
-                    {mode === 'trainer' && (hasAnyUsed || isWeighedNoMeal || slot.note) && (
+                    {mode === 'trainer' && hasAnyUsed && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1614,9 +1357,8 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                     )}
                   </div>
 
-                  {/* Slim Morning & Afternoon Interactive Buttons */}
+                  {/* Slim Morning & Afternoon Binary Toggle Buttons */}
                   <div className="grid grid-cols-2 gap-1">
-                    {/* Morning Button */}
                     <button
                       type="button"
                       disabled={mode !== 'trainer'}
@@ -1626,25 +1368,16 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                       className={`py-1 px-1.5 rounded-lg border text-[10px] transition-all flex items-center justify-center gap-1 ${
                         mode === 'trainer' ? 'cursor-pointer' : 'cursor-default'
                       } ${
-                        slot.morningStatus === 'used'
+                        morningUsed
                           ? 'bg-emerald-600 text-white border-emerald-600 font-bold'
-                          : slot.morningStatus === 'takeaway'
-                          ? 'bg-amber-500 text-white border-amber-500 font-bold'
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-500 border-slate-200'
                       }`}
-                      title="Khẩu phần Sáng"
+                      title="Bữa Sáng"
                     >
                       <Sun className="w-3 h-3 shrink-0" />
-                      <span className="truncate">
-                        {slot.morningStatus === 'used'
-                          ? 'Sáng ✓'
-                          : slot.morningStatus === 'takeaway'
-                          ? 'Sáng 🥡'
-                          : 'Sáng'}
-                      </span>
+                      <span className="truncate">{morningUsed ? 'Sáng ✓' : 'Sáng'}</span>
                     </button>
 
-                    {/* Afternoon Button */}
                     <button
                       type="button"
                       disabled={mode !== 'trainer'}
@@ -1654,39 +1387,16 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                       className={`py-1 px-1.5 rounded-lg border text-[10px] transition-all flex items-center justify-center gap-1 ${
                         mode === 'trainer' ? 'cursor-pointer' : 'cursor-default'
                       } ${
-                        slot.afternoonStatus === 'used'
+                        afternoonUsed
                           ? 'bg-emerald-600 text-white border-emerald-600 font-bold'
-                          : slot.afternoonStatus === 'takeaway'
-                          ? 'bg-amber-500 text-white border-amber-500 font-bold'
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-500 border-slate-200'
                       }`}
-                      title="Khẩu phần Chiều"
+                      title="Bữa Chiều"
                     >
                       <Sunset className="w-3 h-3 shrink-0" />
-                      <span className="truncate">
-                        {slot.afternoonStatus === 'used'
-                          ? 'Chiều ✓'
-                          : slot.afternoonStatus === 'takeaway'
-                          ? 'Chiều 🥡'
-                          : 'Chiều'}
-                      </span>
+                      <span className="truncate">{afternoonUsed ? 'Chiều ✓' : 'Chiều'}</span>
                     </button>
                   </div>
-
-                  {/* Optional Note / Weighed-no-meal badge (only rendered when present) */}
-                  {(isWeighedNoMeal || slot.note) && (
-                    <div className="text-[9.5px] leading-tight truncate">
-                      {isWeighedNoMeal ? (
-                        <span className="text-slate-600 font-bold" title={slot.note}>
-                          ⚖️ Cân - Không ăn
-                        </span>
-                      ) : (
-                        <span className="text-slate-500" title={slot.note}>
-                          {slot.note}
-                        </span>
-                      )}
-                    </div>
-                  )}
                 </div>
               );
             })}

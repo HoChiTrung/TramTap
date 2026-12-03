@@ -4,7 +4,7 @@
  */
 
 import React, { useState } from 'react';
-import { StudentProfile } from '../../types/health';
+import { StudentProfile, HealthMetricRecord } from '../../types/health';
 import { useHealth } from '../../context/HealthContext';
 import {
   calculateHealthScore,
@@ -54,6 +54,7 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
   >('metrics');
 
   const [showAddMetricModal, setShowAddMetricModal] = useState(false);
+  const [editingMetric, setEditingMetric] = useState<HealthMetricRecord | null>(null);
   const [showEditStudentModal, setShowEditStudentModal] = useState(false);
 
   // Data for this student
@@ -156,7 +157,10 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
             </button>
 
             <button
-              onClick={() => setShowAddMetricModal(true)}
+              onClick={() => {
+                setEditingMetric(null);
+                setShowAddMetricModal(true);
+              }}
               className="flex-1 sm:flex-initial justify-center px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-emerald-600/20 flex items-center space-x-1.5 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" />
@@ -411,7 +415,10 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
               </p>
             </div>
             <button
-              onClick={() => setShowAddMetricModal(true)}
+              onClick={() => {
+                setEditingMetric(null);
+                setShowAddMetricModal(true);
+              }}
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center space-x-1.5 self-start sm:self-auto cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -477,14 +484,28 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
                       </span>
                     </td>
                     <td className="py-3 px-3 font-semibold text-amber-800">{m.waist} cm</td>
-                    <td className="py-3 px-3 text-right">
-                      <button
-                        onClick={() => deleteMetricRecord(m.id)}
-                        className="p-1 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
-                        title="Xóa lần đo này"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                    <td className="py-3 px-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingMetric(m);
+                            setShowAddMetricModal(true);
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 transition-colors cursor-pointer"
+                          title="Chỉnh sửa lần đo này"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteMetricRecord(m.id)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                          title="Xóa lần đo này"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -514,7 +535,11 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
         <AddMetricModal
           student={student}
           latestMetric={latestMetric}
-          onClose={() => setShowAddMetricModal(false)}
+          editingMetric={editingMetric}
+          onClose={() => {
+            setShowAddMetricModal(false);
+            setEditingMetric(null);
+          }}
         />
       )}
 

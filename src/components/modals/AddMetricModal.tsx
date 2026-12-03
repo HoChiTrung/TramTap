@@ -12,8 +12,20 @@ import { X, AlertTriangle, Scale, Sparkles } from 'lucide-react';
 interface AddMetricModalProps {
   student: StudentProfile;
   latestMetric?: HealthMetricRecord;
+  editingMetric?: HealthMetricRecord | null;
   onClose: () => void;
 }
+
+const BODY_TYPE_OPTIONS: BodyTypeClassification[] = [
+  'Gầy',
+  'Thiếu cân nhẹ',
+  'Tiêu chuẩn',
+  'Cơ bắp gọn',
+  'Vận động viên',
+  'Mỡ tiềm ẩn',
+  'Thừa cân',
+  'Béo phì',
+];
 
 /**
  * Smart decimal input formatter:
@@ -25,9 +37,15 @@ interface AddMetricModalProps {
 function formatSmartDecimal(
   raw: string,
   prev: string,
-  opts: { intDigits: number; maxDecimals?: number; minAutoSplit?: number; allowExactTen?: boolean }
+  opts: {
+    intDigits: number;
+    maxDecimals?: number;
+    minAutoSplit?: number;
+    allowExactTen?: boolean;
+    maxInteger?: number;
+  }
 ): string {
-  const { intDigits, maxDecimals = 1, minAutoSplit, allowExactTen = false } = opts;
+  const { intDigits, maxDecimals = 1, minAutoSplit, allowExactTen = false, maxInteger } = opts;
 
   let cleaned = raw.replace(/,/g, '.').replace(/[^0-9.]/g, '');
   const firstDot = cleaned.indexOf('.');
@@ -45,6 +63,11 @@ function formatSmartDecimal(
   if (cleaned.includes('.')) {
     const [intPart, decPart = ''] = cleaned.split('.');
     return `${intPart}.${decPart.slice(0, maxDecimals)}`;
+  }
+
+  // Auto-split 2-digit values that exceed maxInteger (e.g. '35' -> '3.5' when max is 30)
+  if (maxInteger !== undefined && cleaned.length === 2 && Number(cleaned) > maxInteger) {
+    return `${cleaned[0]}.${cleaned.slice(1, 1 + maxDecimals)}`;
   }
 
   // Auto-insert decimal when exceeding integer digit count
@@ -73,25 +96,43 @@ function formatIntegerOnly(raw: string, maxLen: number): string {
 export const AddMetricModal: React.FC<AddMetricModalProps> = ({
   student,
   latestMetric,
+  editingMetric,
   onClose,
 }) => {
-  const { addMetricRecord } = useHealth();
+  const { addMetricRecord, updateMetricRecord } = useHealth();
+  const isEditing = Boolean(editingMetric);
 
-  // Start empty so trainer can type immediately without deleting prefilled values
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-  const [weight, setWeight] = useState('');
-  const [subcutaneousFat, setSubcutaneousFat] = useState('');
-  const [boneCalcium, setBoneCalcium] = useState('');
-  const [bodyWater, setBodyWater] = useState('');
-  const [muscleMass, setMuscleMass] = useState('');
-  const [bodyType] = useState<BodyTypeClassification>(
-    latestMetric ? latestMetric.bodyType : 'Tiêu chuẩn'
+  // Start empty when adding; prefill all values when editing an existing record
+  const [date, setDate] = useState(
+    editingMetric?.date || new Date().toISOString().split('T')[0]
   );
-  const [bmr, setBmr] = useState('');
-  const [biologicalAge, setBiologicalAge] = useState('');
-  const [visceralFat, setVisceralFat] = useState('');
-  const [waist] = useState(latestMetric ? String(latestMetric.waist) : '80.0');
-  const [notes, setNotes] = useState('');
+  const [weight, setWeight] = useState(editingMetric ? String(editingMetric.weight) : '');
+  const [subcutaneousFat, setSubcutaneousFat] = useState(
+    editingMetric ? String(editingMetric.subcutaneousFat) : ''
+  );
+  const [boneCalcium, setBoneCalcium] = useState(
+    editingMetric ? String(editingMetric.boneCalcium) : ''
+  );
+  const [bodyWater, setBodyWater] = useState(
+    editingMetric ? String(editingMetric.bodyWater) : ''
+  );
+  const [muscleMass, setMuscleMass] = useState(
+    editingMetric ? String(editingMetric.muscleMass) : ''
+  );
+  const [bodyType, setBodyType] = useState<BodyTypeClassification>(
+    editingMetric?.bodyType || latestMetric?.bodyType || 'Tiêu chuẩn'
+  );
+  const [bmr, setBmr] = useState(editingMetric ? String(editingMetric.bmr) : '');
+  const [biologicalAge, setBiologicalAge] = useState(
+    editingMetric ? String(editingMetric.biologicalAge) : ''
+  );
+  const [visceralFat, setVisceralFat] = useState(
+    editingMetric ? String(editingMetric.visceralFat) : ''
+  );
+  const [waist, setWaist] = useState(
+    editingMetric ? String(editingMetric.waist) : latestMetric ? String(latestMetric.waist) : '80.0'
+  );
+  const [notes, setNotes] = useState(editingMetric?.notes || '');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -174,16 +215,21 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
     const visc = parseFloat(visceralFat);
     if (isNaN(visc) || visc < 1 || visc > 30) newErrors.visceralFat = 'Từ 1.0 - 30.0';
 
+    const wst = parseFloat(waist);
+    if (isEditing && (isNaN(wst) || wst < 20 || wst > 250)) {
+      newErrors.waist = 'Từ 20 - 250 cm';
+    }
+
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);
       return;
     }
 
-    const wst = parseFloat(waist) || (latestMetric ? latestMetric.waist : 80.0);
+    const resolvedWaist = !isNaN(wst) && wst >= 20 ? wst : latestMetric ? latestMetric.waist : 80.0;
 
     try {
       setIsSubmitting(true);
-      await addMetricRecord({
+      const metricPayload = {
         studentId: student.id,
         date,
         weight: parseFloat(w.toFixed(2)),
@@ -195,9 +241,18 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
         bmr: b,
         biologicalAge: bioAge,
         visceralFat: parseFloat(visc.toFixed(1)),
-        waist: parseFloat(wst.toFixed(1)),
+        waist: parseFloat(resolvedWaist.toFixed(1)),
         notes: notes.trim(),
-      });
+      };
+
+      if (editingMetric) {
+        await updateMetricRecord({
+          ...editingMetric,
+          ...metricPayload,
+        });
+      } else {
+        await addMetricRecord(metricPayload);
+      }
 
       onClose();
     } catch (err: any) {
@@ -225,11 +280,12 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="font-extrabold text-slate-900 text-sm truncate">
-                Nhập Chỉ Số · {student.fullName}
+                {isEditing ? 'Sửa Chỉ Số' : 'Nhập Chỉ Số'} · {student.fullName}
               </h3>
               <p className="text-[11px] text-slate-500 truncate">
-                Nhập liền tự tách thập phân (vd: <span className="font-mono font-semibold text-slate-700">347→34.7</span>,{' '}
-                <span className="font-mono font-semibold text-slate-700">28→2.8</span>)
+                {isEditing
+                  ? 'Chỉnh sửa lại các chỉ số bị nhập sai và lưu cập nhật'
+                  : 'Nhập liền tự tách thập phân (vd: 347→34.7, 28→2.8)'}
               </p>
             </div>
           </div>
@@ -503,7 +559,7 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
             {/* Mỡ nội tạng */}
             <div>
               <label className="block font-bold text-slate-700 mb-1 text-[11px]">
-                Mỡ nội tạng (Cấp)
+                Mỡ nội tạng (1 - 30)
               </label>
               <input
                 ref={visceralFatRef}
@@ -511,16 +567,16 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 inputMode="decimal"
                 enterKeyHint="next"
                 required
-                placeholder={latestMetric ? `Trước: ${latestMetric.visceralFat}` : 'vd: 2.5'}
+                placeholder={latestMetric ? `Trước: ${latestMetric.visceralFat}` : 'vd: 12.5'}
                 value={visceralFat}
                 onKeyDown={(e) => handleEnterNext(e, notesRef)}
                 onChange={(e) => {
                   clearFieldError('visceralFat');
                   setVisceralFat(
                     formatSmartDecimal(e.target.value, visceralFat, {
-                      intDigits: 1,
+                      intDigits: 2,
                       maxDecimals: 1,
-                      allowExactTen: true,
+                      maxInteger: 30,
                     })
                   );
                 }}
@@ -532,6 +588,57 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 <p className="text-rose-500 text-[10px] mt-0.5">{errors.visceralFat}</p>
               )}
             </div>
+
+            {/* Vòng eo & Thể hình khi chỉnh sửa bản ghi */}
+            {isEditing && (
+              <>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1 text-[11px]">
+                    Vòng eo (cm)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    enterKeyHint="next"
+                    placeholder="vd: 78.5"
+                    value={waist}
+                    onChange={(e) => {
+                      clearFieldError('waist');
+                      setWaist(
+                        formatSmartDecimal(e.target.value, waist, {
+                          intDigits: 2,
+                          maxDecimals: 1,
+                          minAutoSplit: 200,
+                        })
+                      );
+                    }}
+                    className={`${inputBase} ${
+                      errors.waist ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
+                    }`}
+                  />
+                  {errors.waist && (
+                    <p className="text-rose-500 text-[10px] mt-0.5">{errors.waist}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1 text-[11px]">
+                    Thể hình
+                  </label>
+                  <select
+                    value={bodyType}
+                    onChange={(e) => setBodyType(e.target.value as BodyTypeClassification)}
+                    className={`${inputBase} border-slate-200 bg-white`}
+                  >
+                    {BODY_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Compact 1-line Notes */}
@@ -565,7 +672,11 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
               disabled={isSubmitting}
               className="flex-[2] py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold transition-colors shadow-xs cursor-pointer disabled:opacity-50"
             >
-              {isSubmitting ? 'Đang lưu...' : 'Lưu Chỉ Số'}
+              {isSubmitting
+                ? 'Đang lưu...'
+                : isEditing
+                ? 'Lưu Thay Đổi'
+                : 'Lưu Chỉ Số'}
             </button>
           </div>
         </form>

@@ -109,6 +109,7 @@ interface HealthContextType {
   ) => Promise<void>;
   deleteStudent: (id: string) => Promise<void>;
   addMetricRecord: (record: Omit<HealthMetricRecord, 'id' | 'timestamp'>) => Promise<void>;
+  updateMetricRecord: (record: HealthMetricRecord) => Promise<void>;
   deleteMetricRecord: (id: string) => Promise<void>;
   addMealLog: (meal: Omit<MealLog, 'id' | 'loggedAt'>) => Promise<void>;
   upsertMealTicket: (params: {
@@ -993,6 +994,69 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   };
 
+  // Update Metric Record -> Strictly updates in PostgreSQL first and syncs linked advice
+  const updateMetricRecord = async (record: HealthMetricRecord) => {
+    const timestamp = new Date(record.date).getTime() || record.timestamp || Date.now();
+    const payload: HealthMetricRecord = {
+      ...record,
+      timestamp,
+    };
+
+    let res: Response;
+    try {
+      res = await fetch(apiUrl(`/api/metrics/${record.id}`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      setDbStatus((prev) => ({ ...prev, connected: false, error: DEFAULT_DB_DISCONNECTED_MSG }));
+      setDbError(DEFAULT_DB_DISCONNECTED_MSG);
+      throw new Error(DEFAULT_DB_DISCONNECTED_MSG);
+    }
+
+    if (!res.ok) {
+      const errMsg = await handleApiErrorResponse(
+        res,
+        'Không thể cập nhật chỉ số cân đo trên Database!'
+      );
+      throw new Error(errMsg);
+    }
+
+    const savedRecord: HealthMetricRecord = await res.json();
+    setDbStatus((prev) => ({ ...prev, connected: true, error: undefined }));
+    setDbError(null);
+
+    const updatedAllMetrics = metrics
+      .map((m) => (m.id === savedRecord.id ? savedRecord : m))
+      .sort((a, b) => a.timestamp - b.timestamp);
+    setMetrics(updatedAllMetrics);
+    writeSwrCache({ metrics: updatedAllMetrics });
+
+    const targetStudent = allStudents.find((s) => s.id === savedRecord.studentId);
+    const linkedAdvice = advices.find((a) => a.metricRecordId === savedRecord.id);
+    if (targetStudent && linkedAdvice) {
+      const studentHistory = updatedAllMetrics.filter((m) => m.studentId === savedRecord.studentId);
+      const recordIdx = studentHistory.findIndex((m) => m.id === savedRecord.id);
+      const previousRecord = recordIdx > 0 ? studentHistory[recordIdx - 1] : undefined;
+      const updatedContent = generateInstantAIAdvice(targetStudent, savedRecord, previousRecord);
+      const updatedAdvice: AIAdviceRecord = {
+        ...linkedAdvice,
+        date: savedRecord.date,
+        aiDraftContent: updatedContent,
+        trainerEditedContent: updatedContent.summary,
+      };
+      const advRes = await fetch(apiUrl(`/api/advices/${linkedAdvice.id}`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updatedAdvice),
+      }).catch(() => null);
+      if (advRes && advRes.ok) {
+        setAdvices((prev) => prev.map((a) => (a.id === linkedAdvice.id ? updatedAdvice : a)));
+      }
+    }
+  };
+
   // Delete Metric Record -> Strictly deletes in PostgreSQL first
   const deleteMetricRecord = async (id: string) => {
     let res: Response;
@@ -1350,6 +1414,7 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updateStudent,
         deleteStudent,
         addMetricRecord,
+        updateMetricRecord,
         deleteMetricRecord,
         addMealLog,
         upsertMealTicket,

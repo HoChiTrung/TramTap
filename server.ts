@@ -1523,6 +1523,88 @@ app.post('/api/metrics', async (req, res) => {
   }
 });
 
+app.put('/api/metrics/:id', async (req, res) => {
+  try {
+    await ensureDbReady();
+    const { id } = req.params;
+    const m = req.body || {};
+
+    const existingRes = await pool.query('SELECT * FROM health_metrics WHERE id = $1', [id]);
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Không tìm thấy bản ghi chỉ số cần chỉnh sửa.' });
+    }
+    const existing = existingRes.rows[0];
+
+    const date = String(m.date || (existing.date ? new Date(existing.date).toISOString().split('T')[0] : '')).trim();
+    const timestamp = Number(m.timestamp) || new Date(date).getTime() || Number(existing.timestamp);
+    const weight = Number(m.weight);
+    const subcutaneousFat = Number(m.subcutaneousFat);
+    const boneCalcium = Number(m.boneCalcium);
+    const bodyWater = Number(m.bodyWater);
+    const muscleMass = Number(m.muscleMass);
+    const bodyType = String(m.bodyType || existing.body_type || 'Tiêu chuẩn').trim();
+    const bmr = parseInt(String(m.bmr), 10);
+    const biologicalAge = parseInt(String(m.biologicalAge), 10);
+    const visceralFat = Number(m.visceralFat);
+    const waist = Number(m.waist ?? existing.waist ?? 80);
+    const notes = String(m.notes ?? '').trim();
+
+    if (
+      !date ||
+      !Number.isFinite(weight) || weight < 10 || weight > 300 ||
+      !Number.isFinite(subcutaneousFat) || subcutaneousFat < 1 || subcutaneousFat > 60 ||
+      !Number.isFinite(boneCalcium) || boneCalcium < 0.5 || boneCalcium > 10 ||
+      !Number.isFinite(bodyWater) || bodyWater < 20 || bodyWater > 80 ||
+      !Number.isFinite(muscleMass) || muscleMass < 5 || muscleMass > 150 ||
+      !Number.isFinite(bmr) || bmr < 500 || bmr > 5000 ||
+      !Number.isFinite(biologicalAge) || biologicalAge < 1 || biologicalAge > 120 ||
+      !Number.isFinite(visceralFat) || visceralFat < 1 || visceralFat > 30 ||
+      !Number.isFinite(waist) || waist < 20 || waist > 250
+    ) {
+      return res.status(400).json({ error: 'Giá trị chỉ số không hợp lệ. Vui lòng kiểm tra lại (mỡ nội tạng từ 1.0 - 30.0).' });
+    }
+
+    const updateRes = await pool.query(
+      `UPDATE health_metrics
+       SET date = $1,
+           timestamp = $2,
+           weight = $3,
+           subcutaneous_fat = $4,
+           bone_calcium = $5,
+           body_water = $6,
+           muscle_mass = $7,
+           body_type = $8,
+           bmr = $9,
+           biological_age = $10,
+           visceral_fat = $11,
+           waist = $12,
+           notes = $13
+       WHERE id = $14
+       RETURNING *`,
+      [
+        date,
+        timestamp,
+        Number(weight.toFixed(2)),
+        Number(subcutaneousFat.toFixed(1)),
+        Number(boneCalcium.toFixed(1)),
+        Number(bodyWater.toFixed(1)),
+        Number(muscleMass.toFixed(2)),
+        bodyType,
+        bmr,
+        biologicalAge,
+        Number(visceralFat.toFixed(1)),
+        Number(waist.toFixed(1)),
+        notes,
+        id,
+      ]
+    );
+
+    return res.json(mapMetricRow(updateRes.rows[0]));
+  } catch (err: unknown) {
+    return handleDbRouteError(res, err);
+  }
+});
+
 app.delete('/api/metrics/:id', async (req, res) => {
   try {
     await ensureDbReady();

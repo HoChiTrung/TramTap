@@ -298,10 +298,11 @@ export function getIdealWeightRange(heightMeters: number, gender: 'Nam' | 'Nữ'
  * Helper to get visceral fat status and medical warnings
  */
 export function getVisceralFatEvaluation(level: number): VisceralFatStandard {
-  const matched = VISCERAL_FAT_STANDARDS.find(
-    (s) => level >= s.minLevel && level <= s.maxLevel
-  );
-  return matched || VISCERAL_FAT_STANDARDS[VISCERAL_FAT_STANDARDS.length - 1];
+  if (level < 5) return VISCERAL_FAT_STANDARDS[0];
+  if (level < 6) return VISCERAL_FAT_STANDARDS[1];
+  if (level < 9) return VISCERAL_FAT_STANDARDS[2];
+  if (level < 13) return VISCERAL_FAT_STANDARDS[3];
+  return VISCERAL_FAT_STANDARDS[4];
 }
 
 /**
