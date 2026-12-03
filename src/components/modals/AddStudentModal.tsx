@@ -39,6 +39,21 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
   const [gender, setGender] = useState<Gender>(initialStudent?.gender || 'Nam');
   const [age, setAge] = useState(initialStudent ? String(initialStudent.age) : '25');
   const [height, setHeight] = useState(initialStudent ? String(initialStudent.height) : '1.70');
+  const [abdomenCm, setAbdomenCm] = useState(
+    initialStudent?.targetMetrics?.abdomenCm !== undefined
+      ? String(initialStudent.targetMetrics.abdomenCm)
+      : ''
+  );
+  const [waistCm, setWaistCm] = useState(
+    initialStudent?.targetMetrics?.waistCm !== undefined
+      ? String(initialStudent.targetMetrics.waistCm)
+      : ''
+  );
+  const [thighCm, setThighCm] = useState(
+    initialStudent?.targetMetrics?.thighCm !== undefined
+      ? String(initialStudent.targetMetrics.thighCm)
+      : ''
+  );
   const [phone, setPhone] = useState(initialStudent?.phone || '');
   const [joinDate, setJoinDate] = useState(
     initialStudent?.joinDate || initialStudent?.createdAt || new Date().toISOString().split('T')[0]
@@ -206,6 +221,21 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
       newErrors.totalMealPortions = 'Số khẩu phần ăn phải từ 0 đến 360 (0 nếu chỉ tập luyện, thường là 30 hoặc 60)';
     }
 
+    const parsedAbdomen = abdomenCm.trim() ? parseFloat(abdomenCm.replace(',', '.')) : undefined;
+    if (parsedAbdomen !== undefined && (isNaN(parsedAbdomen) || parsedAbdomen < 20 || parsedAbdomen > 250)) {
+      newErrors.abdomenCm = 'Vòng bụng từ 20 - 250 cm';
+    }
+
+    const parsedWaist = waistCm.trim() ? parseFloat(waistCm.replace(',', '.')) : undefined;
+    if (parsedWaist !== undefined && (isNaN(parsedWaist) || parsedWaist < 20 || parsedWaist > 250)) {
+      newErrors.waistCm = 'Vòng eo từ 20 - 250 cm';
+    }
+
+    const parsedThigh = thighCm.trim() ? parseFloat(thighCm.replace(',', '.')) : undefined;
+    if (parsedThigh !== undefined && (isNaN(parsedThigh) || parsedThigh < 15 || parsedThigh > 150)) {
+      newErrors.thighCm = 'Vòng đùi từ 15 - 150 cm';
+    }
+
     const isTrainingOnlySubmit = parsedPortions === 0;
     const finalGoal =
       healthGoal.trim() ||
@@ -218,13 +248,21 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
       return;
     }
 
+    const bodyMeasurements = {
+      abdomenCm: parsedAbdomen !== undefined ? parseFloat(parsedAbdomen.toFixed(1)) : undefined,
+      waistCm: parsedWaist !== undefined ? parseFloat(parsedWaist.toFixed(1)) : undefined,
+      thighCm: parsedThigh !== undefined ? parseFloat(parsedThigh.toFixed(1)) : undefined,
+    };
+
     const targetMetrics = isTrainingOnlySubmit
       ? {
+          ...bodyMeasurements,
           totalMealPortions: 0,
           trainingPackageId: trainingPackageId || undefined,
           trainingPackageName: (selectedPackage?.name || trainingPackageName).trim() || undefined,
         }
       : {
+          ...bodyMeasurements,
           targetWeight: targetWeight ? parseFloat(targetWeight) : undefined,
           targetDurationWeeks: targetDurationWeeks
             ? Math.max(1, parseInt(targetDurationWeeks, 10))
@@ -401,6 +439,66 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({
                 onChange={(e) => setJoinDate(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden font-medium"
               />
+            </div>
+          </div>
+
+          {/* Số đo 3 vòng: Bụng, Eo, Đùi (cm) */}
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Vòng bụng (cm)</label>
+              <input
+                type="number"
+                step="0.1"
+                min={20}
+                max={250}
+                placeholder="vd: 86"
+                value={abdomenCm}
+                onChange={(e) => setAbdomenCm(e.target.value)}
+                className={`w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden font-medium ${
+                  errors.abdomenCm ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
+                }`}
+              />
+              {errors.abdomenCm && (
+                <p className="text-rose-500 text-[10px] mt-0.5">{errors.abdomenCm}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Vòng eo (cm)</label>
+              <input
+                type="number"
+                step="0.1"
+                min={20}
+                max={250}
+                placeholder="vd: 74"
+                value={waistCm}
+                onChange={(e) => setWaistCm(e.target.value)}
+                className={`w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden font-medium ${
+                  errors.waistCm ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
+                }`}
+              />
+              {errors.waistCm && (
+                <p className="text-rose-500 text-[10px] mt-0.5">{errors.waistCm}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Vòng đùi (cm)</label>
+              <input
+                type="number"
+                step="0.1"
+                min={15}
+                max={150}
+                placeholder="vd: 54"
+                value={thighCm}
+                onChange={(e) => setThighCm(e.target.value)}
+                className={`w-full px-3 py-2 border rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden font-medium ${
+                  errors.thighCm ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
+                }`}
+              />
+              {errors.thighCm && (
+                <p className="text-rose-500 text-[10px] mt-0.5">{errors.thighCm}</p>
+              )}
             </div>
           </div>
 

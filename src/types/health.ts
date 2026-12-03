@@ -22,6 +22,9 @@ export interface TargetMetrics {
   targetMuscleMass?: number; // kg
   targetSubcutaneousFat?: number; // %
   targetWaist?: number; // cm
+  abdomenCm?: number; // Số đo vòng bụng (cm)
+  waistCm?: number; // Số đo vòng eo (cm)
+  thighCm?: number; // Số đo vòng đùi (cm)
   totalMealPortions?: number; // Tổng số khẩu phần phiếu ăn (VD: 0, 30 hoặc 60 khẩu phần)
   trainingPackageId?: string; // ID gói luyện tập đang đăng ký (từ danh mục gói tập)
   trainingPackageName?: string; // Tên gói luyện tập đang đăng ký

@@ -133,6 +133,20 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
                     Ngày vào tập: {(student.joinDate || student.createdAt).split('-').reverse().join('/')}
                   </span>
                 )}
+                {(student.targetMetrics?.abdomenCm ||
+                  student.targetMetrics?.waistCm ||
+                  student.targetMetrics?.thighCm) && (
+                  <span className="flex items-center font-semibold text-slate-600">
+                    Số đo (cm):{' '}
+                    {[
+                      student.targetMetrics?.abdomenCm ? `Bụng ${student.targetMetrics.abdomenCm}` : null,
+                      student.targetMetrics?.waistCm ? `Eo ${student.targetMetrics.waistCm}` : null,
+                      student.targetMetrics?.thighCm ? `Đùi ${student.targetMetrics.thighCm}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </span>
+                )}
               </div>
 
               {/* Baseline Target Pill */}
