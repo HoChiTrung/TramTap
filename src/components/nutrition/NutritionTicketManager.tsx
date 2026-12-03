@@ -1098,7 +1098,7 @@ export const NutritionTicketManager: React.FC<NutritionTicketManagerProps> = ({
                                   }`}
                                 >
                                   <Eye className="w-3.5 h-3.5" />
-                                  <span>Phiếu 30 ngày</span>
+                                  <span>Xem chi tiết</span>
                                 </button>
                               </div>
                             </td>
