@@ -357,16 +357,14 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
                 </div>
 
                 <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-100">
-                  <div className="text-[11px] text-slate-500">Vòng eo</div>
-                  <div className="font-extrabold text-slate-900 mt-0.5">
-                    {latestMetric.waist} cm{' '}
-                    <span className="text-[10px] text-slate-400 font-normal">
-                      (Mục tiêu: {student.targetMetrics.targetWaist || '--'}cm)
-                    </span>
+                  <div className="text-[11px] text-slate-500">Số đo (Bụng - Eo - Đùi)</div>
+                  <div className="font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                    {latestMetric.abdomen ?? '—'} - {latestMetric.waist ?? '—'} - {latestMetric.thigh ?? '—'}{' '}
+                    <span className="text-[10px] text-slate-400 font-normal">cm</span>
                   </div>
                   <div className="text-[10px] font-bold text-amber-600 mt-0.5">
                     {student.targetMetrics.targetWaist
-                      ? `${(latestMetric.waist - student.targetMetrics.targetWaist).toFixed(1)}cm cần siết`
+                      ? `Eo mục tiêu ${student.targetMetrics.targetWaist}cm (${(latestMetric.waist - student.targetMetrics.targetWaist).toFixed(1)}cm)`
                       : 'Đang theo dõi'}
                   </div>
                 </div>
@@ -383,9 +381,9 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
       {/* Sub-tab Navigation */}
       <div className="flex border-b border-slate-200 overflow-x-auto space-x-1 text-xs font-semibold">
         {[
-          { key: 'metrics', label: '10 Chỉ Số Sinh Học & Nhật Ký', icon: Scale, count: studentMetrics.length },
+          { key: 'metrics', label: 'Chỉ Số Sinh Học & Nhật Ký', icon: Scale, count: studentMetrics.length },
           { key: 'charts', label: 'Biểu Đồ Tiến Trình (Analytics)', icon: Activity },
-          { key: 'ai-advice', label: 'Lời Khuyên AI (Tự Động Phân Tích)', icon: Sparkles, count: studentAdvices.length },
+          { key: 'ai-advice', label: 'Lời Khuyên AI (3 Phần)', icon: Sparkles, count: studentAdvices.length },
           { key: 'nutrition', label: 'Nhật Ký Dinh Dưỡng (Phiếu Ăn 30 Ngày)', icon: Utensils, count: usedPortionsCount },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -422,10 +420,10 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div>
               <h3 className="font-bold text-slate-900 text-base">
-                Nhật Ký Đo Lường 10 Chỉ Số Sinh Học (Sổ KH)
+                Nhật Ký Đo Lường Chỉ Số Sinh Học (Sổ KH)
               </h3>
               <p className="text-xs text-slate-500">
-                Số hóa toàn diện dữ liệu cân đo định kỳ, phân loại thể hình và tuổi sinh học
+                Số hóa toàn diện dữ liệu cân đo định kỳ, tuổi sinh học và số đo 3 vòng
               </p>
             </div>
             <button
@@ -450,11 +448,15 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
                   <th className="py-2.5 px-3 font-bold">3. Canxi Xương</th>
                   <th className="py-2.5 px-3 font-bold">4. Lượng Nước</th>
                   <th className="py-2.5 px-3 font-bold">5. Cơ Bắp</th>
-                  <th className="py-2.5 px-3 font-bold">6. Thể Hình</th>
-                  <th className="py-2.5 px-3 font-bold">7. BMR</th>
-                  <th className="py-2.5 px-3 font-bold">8. Tuổi Sinh Học</th>
-                  <th className="py-2.5 px-3 font-bold">9. Mỡ Nội Tạng</th>
-                  <th className="py-2.5 px-3 font-bold">10. Vòng Eo</th>
+                  <th className="py-2.5 px-3 font-bold">6. BMR</th>
+                  <th className="py-2.5 px-3 font-bold">7. Tuổi Sinh Học</th>
+                  <th className="py-2.5 px-3 font-bold">8. Mỡ Nội Tạng</th>
+                  <th className="py-2.5 px-3 font-bold whitespace-nowrap">
+                    <div>9. Số Đo</div>
+                    <div className="text-[10px] font-medium text-slate-400">
+                      Bụng - Eo - Đùi (cm)
+                    </div>
+                  </th>
                   <th className="py-2.5 px-3 font-bold text-right">Thao Tác</th>
                 </tr>
               </thead>
@@ -471,11 +473,6 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
                     <td className="py-3 px-3">{m.boneCalcium}</td>
                     <td className="py-3 px-3 text-cyan-700 font-semibold">{m.bodyWater}%</td>
                     <td className="py-3 px-3 text-emerald-700 font-bold">{m.muscleMass} kg</td>
-                    <td className="py-3 px-3">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-800">
-                        {m.bodyType}
-                      </span>
-                    </td>
                     <td className="py-3 px-3 font-mono">{m.bmr} Kcal</td>
                     <td className="py-3 px-3">
                       <span
@@ -497,7 +494,12 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({ student })
                         Cấp {m.visceralFat}
                       </span>
                     </td>
-                    <td className="py-3 px-3 font-semibold text-amber-800">{m.waist} cm</td>
+                    <td
+                      className="py-3 px-3 font-semibold text-amber-800 whitespace-nowrap tabular-nums"
+                      title="Vòng bụng - Vòng eo - Vòng đùi (cm)"
+                    >
+                      {m.abdomen ?? '—'} - {m.waist ?? '—'} - {m.thigh ?? '—'}
+                    </td>
                     <td className="py-3 px-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-1">
                         <button

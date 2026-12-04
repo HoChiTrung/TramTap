@@ -16,17 +16,6 @@ interface AddMetricModalProps {
   onClose: () => void;
 }
 
-const BODY_TYPE_OPTIONS: BodyTypeClassification[] = [
-  'Gầy',
-  'Thiếu cân nhẹ',
-  'Tiêu chuẩn',
-  'Cơ bắp gọn',
-  'Vận động viên',
-  'Mỡ tiềm ẩn',
-  'Thừa cân',
-  'Béo phì',
-];
-
 /**
  * Smart decimal input formatter:
  * - Converts ',' to '.' and strips invalid characters.
@@ -119,9 +108,8 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
   const [muscleMass, setMuscleMass] = useState(
     editingMetric ? String(editingMetric.muscleMass) : ''
   );
-  const [bodyType, setBodyType] = useState<BodyTypeClassification>(
-    editingMetric?.bodyType || latestMetric?.bodyType || 'Tiêu chuẩn'
-  );
+  const bodyType: BodyTypeClassification =
+    editingMetric?.bodyType || latestMetric?.bodyType || 'Tiêu chuẩn';
   const [bmr, setBmr] = useState(editingMetric ? String(editingMetric.bmr) : '');
   const [biologicalAge, setBiologicalAge] = useState(
     editingMetric ? String(editingMetric.biologicalAge) : ''
@@ -129,8 +117,12 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
   const [visceralFat, setVisceralFat] = useState(
     editingMetric ? String(editingMetric.visceralFat) : ''
   );
-  const [waist, setWaist] = useState(
-    editingMetric ? String(editingMetric.waist) : latestMetric ? String(latestMetric.waist) : '80.0'
+  const [abdomen, setAbdomen] = useState(
+    editingMetric?.abdomen !== undefined ? String(editingMetric.abdomen) : ''
+  );
+  const [waist, setWaist] = useState(editingMetric ? String(editingMetric.waist) : '');
+  const [thigh, setThigh] = useState(
+    editingMetric?.thigh !== undefined ? String(editingMetric.thigh) : ''
   );
   const [notes, setNotes] = useState(editingMetric?.notes || '');
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -143,6 +135,9 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
   const bmrRef = useRef<HTMLInputElement>(null);
   const biologicalAgeRef = useRef<HTMLInputElement>(null);
   const visceralFatRef = useRef<HTMLInputElement>(null);
+  const abdomenRef = useRef<HTMLInputElement>(null);
+  const waistRef = useRef<HTMLInputElement>(null);
+  const thighRef = useRef<HTMLInputElement>(null);
   const notesRef = useRef<HTMLInputElement>(null);
 
   const handleEnterNext = (
@@ -172,7 +167,9 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
     bmr: parseInt(bmr, 10) || latestMetric?.bmr || 1500,
     biologicalAge: parseInt(biologicalAge, 10) || latestMetric?.biologicalAge || student.age,
     visceralFat: parseFloat(visceralFat) || latestMetric?.visceralFat || 5,
-    waist: parseFloat(waist) || 80,
+    abdomen: abdomen.trim() ? parseFloat(abdomen) : latestMetric?.abdomen,
+    waist: parseFloat(waist) || latestMetric?.waist || student.targetMetrics?.waistCm || 80,
+    thigh: thigh.trim() ? parseFloat(thigh) : latestMetric?.thigh,
   };
 
   const scorePreview = hasPreviewData ? calculateHealthScore(student, tempMetric) : null;
@@ -215,9 +212,19 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
     const visc = parseFloat(visceralFat);
     if (isNaN(visc) || visc < 1 || visc > 30) newErrors.visceralFat = 'Từ 1.0 - 30.0';
 
-    const wst = parseFloat(waist);
-    if (isEditing && (isNaN(wst) || wst < 20 || wst > 250)) {
+    const abd = abdomen.trim() ? parseFloat(abdomen) : undefined;
+    if (abd !== undefined && (isNaN(abd) || abd < 20 || abd > 250)) {
+      newErrors.abdomen = 'Từ 20 - 250 cm';
+    }
+
+    const wst = waist.trim() ? parseFloat(waist) : NaN;
+    if ((isEditing || waist.trim() !== '') && (isNaN(wst) || wst < 20 || wst > 250)) {
       newErrors.waist = 'Từ 20 - 250 cm';
+    }
+
+    const thg = thigh.trim() ? parseFloat(thigh) : undefined;
+    if (thg !== undefined && (isNaN(thg) || thg < 15 || thg > 150)) {
+      newErrors.thigh = 'Từ 15 - 150 cm';
     }
 
     if (Object.keys(newErrors).length > 0) {
@@ -225,7 +232,10 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
       return;
     }
 
-    const resolvedWaist = !isNaN(wst) && wst >= 20 ? wst : latestMetric ? latestMetric.waist : 80.0;
+    const resolvedWaist =
+      !isNaN(wst) && wst >= 20
+        ? wst
+        : latestMetric?.waist ?? student.targetMetrics?.waistCm ?? 80.0;
 
     try {
       setIsSubmitting(true);
@@ -241,7 +251,9 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
         bmr: b,
         biologicalAge: bioAge,
         visceralFat: parseFloat(visc.toFixed(1)),
+        abdomen: abd !== undefined ? parseFloat(abd.toFixed(1)) : undefined,
         waist: parseFloat(resolvedWaist.toFixed(1)),
+        thigh: thg !== undefined ? parseFloat(thg.toFixed(1)) : undefined,
         notes: notes.trim(),
       };
 
@@ -569,7 +581,7 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 required
                 placeholder={latestMetric ? `Trước: ${latestMetric.visceralFat}` : 'vd: 12.5'}
                 value={visceralFat}
-                onKeyDown={(e) => handleEnterNext(e, notesRef)}
+                onKeyDown={(e) => handleEnterNext(e, abdomenRef)}
                 onChange={(e) => {
                   clearFieldError('visceralFat');
                   setVisceralFat(
@@ -588,57 +600,130 @@ export const AddMetricModal: React.FC<AddMetricModalProps> = ({
                 <p className="text-rose-500 text-[10px] mt-0.5">{errors.visceralFat}</p>
               )}
             </div>
+          </div>
 
-            {/* Vòng eo & Thể hình khi chỉnh sửa bản ghi */}
-            {isEditing && (
-              <>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1 text-[11px]">
-                    Vòng eo (cm)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    enterKeyHint="next"
-                    placeholder="vd: 78.5"
-                    value={waist}
-                    onChange={(e) => {
-                      clearFieldError('waist');
-                      setWaist(
-                        formatSmartDecimal(e.target.value, waist, {
-                          intDigits: 2,
-                          maxDecimals: 1,
-                          minAutoSplit: 200,
-                        })
-                      );
-                    }}
-                    className={`${inputBase} ${
-                      errors.waist ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
-                    }`}
-                  />
-                  {errors.waist && (
-                    <p className="text-rose-500 text-[10px] mt-0.5">{errors.waist}</p>
-                  )}
-                </div>
+          {/* Số đo 3 vòng: Bụng - Eo - Đùi (cm) */}
+          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-700 text-[11px]">
+                Số đo 3 vòng (cm)
+              </span>
+              <span className="text-[10px] text-slate-400 font-medium">
+                Bụng - Eo - Đùi
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1 text-[10px]">
+                  Vòng bụng
+                </label>
+                <input
+                  ref={abdomenRef}
+                  type="text"
+                  inputMode="decimal"
+                  enterKeyHint="next"
+                  placeholder={
+                    latestMetric?.abdomen !== undefined
+                      ? `Trước: ${latestMetric.abdomen}`
+                      : student.targetMetrics?.abdomenCm
+                      ? `Hồ sơ: ${student.targetMetrics.abdomenCm}`
+                      : 'vd: 86'
+                  }
+                  value={abdomen}
+                  onKeyDown={(e) => handleEnterNext(e, waistRef)}
+                  onChange={(e) => {
+                    clearFieldError('abdomen');
+                    setAbdomen(
+                      formatSmartDecimal(e.target.value, abdomen, {
+                        intDigits: 2,
+                        maxDecimals: 1,
+                        minAutoSplit: 200,
+                      })
+                    );
+                  }}
+                  className={`${inputBase} bg-white ${
+                    errors.abdomen ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
+                  }`}
+                />
+                {errors.abdomen && (
+                  <p className="text-rose-500 text-[10px] mt-0.5">{errors.abdomen}</p>
+                )}
+              </div>
 
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1 text-[11px]">
-                    Thể hình
-                  </label>
-                  <select
-                    value={bodyType}
-                    onChange={(e) => setBodyType(e.target.value as BodyTypeClassification)}
-                    className={`${inputBase} border-slate-200 bg-white`}
-                  >
-                    {BODY_TYPE_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </>
-            )}
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1 text-[10px]">
+                  Vòng eo
+                </label>
+                <input
+                  ref={waistRef}
+                  type="text"
+                  inputMode="decimal"
+                  enterKeyHint="next"
+                  placeholder={
+                    latestMetric?.waist
+                      ? `Trước: ${latestMetric.waist}`
+                      : student.targetMetrics?.waistCm
+                      ? `Hồ sơ: ${student.targetMetrics.waistCm}`
+                      : 'vd: 74'
+                  }
+                  value={waist}
+                  onKeyDown={(e) => handleEnterNext(e, thighRef)}
+                  onChange={(e) => {
+                    clearFieldError('waist');
+                    setWaist(
+                      formatSmartDecimal(e.target.value, waist, {
+                        intDigits: 2,
+                        maxDecimals: 1,
+                        minAutoSplit: 200,
+                      })
+                    );
+                  }}
+                  className={`${inputBase} bg-white ${
+                    errors.waist ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
+                  }`}
+                />
+                {errors.waist && (
+                  <p className="text-rose-500 text-[10px] mt-0.5">{errors.waist}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1 text-[10px]">
+                  Vòng đùi
+                </label>
+                <input
+                  ref={thighRef}
+                  type="text"
+                  inputMode="decimal"
+                  enterKeyHint="next"
+                  placeholder={
+                    latestMetric?.thigh !== undefined
+                      ? `Trước: ${latestMetric.thigh}`
+                      : student.targetMetrics?.thighCm
+                      ? `Hồ sơ: ${student.targetMetrics.thighCm}`
+                      : 'vd: 54'
+                  }
+                  value={thigh}
+                  onKeyDown={(e) => handleEnterNext(e, notesRef)}
+                  onChange={(e) => {
+                    clearFieldError('thigh');
+                    setThigh(
+                      formatSmartDecimal(e.target.value, thigh, {
+                        intDigits: 2,
+                        maxDecimals: 1,
+                        minAutoSplit: 150,
+                      })
+                    );
+                  }}
+                  className={`${inputBase} bg-white ${
+                    errors.thigh ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
+                  }`}
+                />
+                {errors.thigh && (
+                  <p className="text-rose-500 text-[10px] mt-0.5">{errors.thigh}</p>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Compact 1-line Notes */}

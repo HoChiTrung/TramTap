@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import { AIAdviceRecord, StudentProfile } from '../../types/health';
 import { useHealth } from '../../context/HealthContext';
 import { calculateCalorieGoalBreakdown, getDeepAssessmentText } from '../../utils/healthCalculations';
@@ -22,6 +22,9 @@ import {
   TrendingUp,
   Scale,
   ShieldAlert,
+  RefreshCw,
+  Loader2,
+  Bot,
 } from 'lucide-react';
 
 interface AIAdviceQueueProps {
@@ -29,10 +32,35 @@ interface AIAdviceQueueProps {
   advices: AIAdviceRecord[];
 }
 
+function formatModelBadge(modelName?: string): string {
+  if (!modelName) return 'Gemini AI';
+  if (modelName.includes('4-hydrogen')) return 'Gemini 4 Hydrogen';
+  if (modelName.includes('3.1-flash-lite')) return 'Gemini 3.1 Flash Lite';
+  return modelName;
+}
+
 export const AIAdviceQueue: React.FC<AIAdviceQueueProps> = ({ student, advices }) => {
-  const { setOpenStandardsModal, getStudentMetrics } = useHealth();
+  const {
+    setOpenStandardsModal,
+    getStudentMetrics,
+    analyzingAdviceIds,
+    reanalyzeAdvice,
+  } = useHealth();
+  const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
   const studentMetrics = getStudentMetrics(student.id);
   const latestMetric = studentMetrics[studentMetrics.length - 1];
+
+  const handleReanalyze = async (adviceId: string) => {
+    setActionErrors((prev) => {
+      const next = { ...prev };
+      delete next[adviceId];
+      return next;
+    });
+    const res = await reanalyzeAdvice(student.id, adviceId);
+    if (!res.success && res.error) {
+      setActionErrors((prev) => ({ ...prev, [adviceId]: res.error! }));
+    }
+  };
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -97,20 +125,57 @@ export const AIAdviceQueue: React.FC<AIAdviceQueueProps> = ({ student, advices }
               >
                 {/* Header */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                  <div className="flex items-center space-x-2">
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center">
-                      <Sparkles className="w-3 h-3 mr-1 text-emerald-600" />
-                      AI PHÂN TÍCH 3 PHẦN CHUẨN Y KHOA
-                    </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {analyzingAdviceIds[a.id] ? (
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-200 inline-flex items-center gap-1">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        Đang phân tích bằng Gemini AI...
+                      </span>
+                    ) : a.source === 'gemini-ai' ? (
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 text-emerald-600" />
+                        {formatModelBadge(a.modelName)}
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800 border border-amber-200 inline-flex items-center gap-1">
+                        <Bot className="w-3 h-3 text-amber-700" />
+                        Phân tích nhanh (Dự phòng)
+                      </span>
+                    )}
                     <span className="text-slate-600 font-semibold flex items-center">
                       <Calendar className="w-3.5 h-3.5 mr-1 text-slate-400" />
                       Kỳ đo: {a.date}
                     </span>
                   </div>
-                  <span className="text-[11px] text-slate-400 font-medium">
-                    Học viên: <strong className="text-slate-700">{student.fullName}</strong> • Cập nhật: {a.approvedAt || a.date}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] text-slate-400 font-medium">
+                      Học viên: <strong className="text-slate-700">{student.fullName}</strong> • Cập nhật: {a.approvedAt || a.date}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={Boolean(analyzingAdviceIds[a.id])}
+                      onClick={() => handleReanalyze(a.id)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                      title="Gọi lại Gemini AI để phân tích mới cho lần cân đo này"
+                    >
+                      {analyzingAdviceIds[a.id] ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" />
+                      )}
+                      <span>Phân tích lại bằng AI</span>
+                    </button>
+                  </div>
                 </div>
+
+                {(actionErrors[a.id] || (a.source !== 'gemini-ai' && a.errorNote)) && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Lưu ý kết nối AI:</strong> {actionErrors[a.id] || a.errorNote}
+                    </span>
+                  </div>
+                )}
 
                 {/* Quick Target Counters */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

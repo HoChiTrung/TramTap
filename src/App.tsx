@@ -16,6 +16,7 @@ import { TuitionDashboardView } from './components/tuition/TuitionDashboardView'
 import { PrintableReportModal } from './components/reports/PrintableReportModal';
 import { ReferenceStandardsModal } from './components/common/ReferenceStandardsModal';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
+import { FloatingAIAssistant } from './components/ai/FloatingAIAssistant';
 import {
   Users,
   ShieldCheck,
@@ -237,6 +238,9 @@ const MainApp: React.FC = () => {
 
       {/* Reference Standards Modal (From Center Charts) */}
       <ReferenceStandardsModal />
+
+      {/* Floating AI Assistant Icon & Drawer */}
+      <FloatingAIAssistant />
     </div>
   );
 };

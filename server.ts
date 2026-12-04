@@ -9,8 +9,22 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI, Type } from '@google/genai';
-import { calculateCalorieGoalBreakdown } from './src/utils/healthCalculations.js';
+import { Type } from '@google/genai';
+import {
+  calculateCalorieGoalBreakdown,
+  detectAnomalies,
+} from './src/utils/healthCalculations.js';
+import {
+  AI_MODEL_CHAIN,
+  AIServiceError,
+  classifyGeminiError,
+  computePromptHash,
+  FALLBACK_AI_MODEL,
+  generateJsonWithFallback,
+  generateStreamWithFallback,
+  getGeminiApiKey,
+  PRIMARY_AI_MODEL,
+} from './lib/aiService.js';
 
 dotenv.config();
 
@@ -223,7 +237,9 @@ async function initDatabase(): Promise<boolean> {
         bmr INT NOT NULL,
         biological_age INT NOT NULL,
         visceral_fat DECIMAL(4,1) NOT NULL,
+        abdomen DECIMAL(5,1),
         waist DECIMAL(5,1) NOT NULL,
+        thigh DECIMAL(5,1),
         notes TEXT,
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
       );
@@ -302,7 +318,7 @@ async function initDatabase(): Promise<boolean> {
       );
     `);
 
-    // Ensure multi-trainer, ownership & Herbalife discount tier columns exist
+    // Ensure multi-trainer, ownership, AI metadata & Herbalife discount tier columns exist
     await client.query(`
       ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(20);
       ALTER TABLE users ADD COLUMN IF NOT EXISTS trainer_id VARCHAR(64);
@@ -311,6 +327,47 @@ async function initDatabase(): Promise<boolean> {
       ALTER TABLE students ADD COLUMN IF NOT EXISTS trainer_name VARCHAR(100);
       ALTER TABLE students ADD COLUMN IF NOT EXISTS join_date DATE;
       ALTER TABLE health_metrics ALTER COLUMN visceral_fat TYPE DECIMAL(4,1);
+      ALTER TABLE health_metrics ADD COLUMN IF NOT EXISTS abdomen DECIMAL(5,1);
+      ALTER TABLE health_metrics ADD COLUMN IF NOT EXISTS thigh DECIMAL(5,1);
+      ALTER TABLE ai_advices ADD COLUMN IF NOT EXISTS source VARCHAR(30) DEFAULT 'fallback-rule';
+      ALTER TABLE ai_advices ADD COLUMN IF NOT EXISTS model_name VARCHAR(80);
+      ALTER TABLE ai_advices ADD COLUMN IF NOT EXISTS prompt_hash VARCHAR(64);
+      ALTER TABLE ai_advices ADD COLUMN IF NOT EXISTS error_note TEXT;
+
+      CREATE TABLE IF NOT EXISTS ai_chat_messages (
+        id VARCHAR(64) PRIMARY KEY,
+        student_id VARCHAR(64) REFERENCES students(id) ON DELETE CASCADE,
+        sender_role VARCHAR(20) NOT NULL,
+        author_role VARCHAR(20) NOT NULL DEFAULT 'trainer',
+        content TEXT NOT NULL,
+        model_name VARCHAR(80),
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_chat_student_created
+        ON ai_chat_messages (student_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS ai_plans (
+        id VARCHAR(64) PRIMARY KEY,
+        student_id VARCHAR(64) REFERENCES students(id) ON DELETE CASCADE,
+        focus_type VARCHAR(40) NOT NULL,
+        calorie_target INT NOT NULL,
+        plan_content JSONB NOT NULL,
+        model_name VARCHAR(80),
+        created_by_role VARCHAR(20) DEFAULT 'trainer',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_plans_student_created
+        ON ai_plans (student_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ai_usage_logs (
+        id SERIAL PRIMARY KEY,
+        actor_key VARCHAR(120) NOT NULL,
+        endpoint VARCHAR(60) NOT NULL,
+        model_name VARCHAR(80),
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_usage_actor_time
+        ON ai_usage_logs (actor_key, created_at DESC);
     `);
 
     // Ensure default admin account (tk: admin, mk: 123) exists in PostgreSQL DB
@@ -835,7 +892,9 @@ function mapMetricRow(r: any) {
     bmr: parseInt(r.bmr, 10),
     biologicalAge: parseInt(r.biological_age, 10),
     visceralFat: parseFloat(r.visceral_fat),
+    abdomen: r.abdomen !== null && r.abdomen !== undefined ? parseFloat(r.abdomen) : undefined,
     waist: parseFloat(r.waist),
+    thigh: r.thigh !== null && r.thigh !== undefined ? parseFloat(r.thigh) : undefined,
     notes: r.notes || '',
   };
 }
@@ -851,6 +910,10 @@ function mapAdviceRow(r: any) {
     trainerEditedContent: r.trainer_edited_content,
     trainerNote: r.trainer_note,
     approvedAt: r.approved_at,
+    source: r.source === 'gemini-ai' ? 'gemini-ai' : 'fallback-rule',
+    modelName: r.model_name || undefined,
+    promptHash: r.prompt_hash || undefined,
+    errorNote: r.error_note || undefined,
   };
 }
 
@@ -1474,16 +1537,35 @@ app.get('/api/metrics', async (req, res) => {
 app.post('/api/metrics', async (req, res) => {
   try {
     await ensureDbReady();
-    const m = req.body;
+    const m = req.body || {};
+    const abdomenRaw =
+      m.abdomen !== undefined && m.abdomen !== null && m.abdomen !== '' ? Number(m.abdomen) : null;
+    const thighRaw =
+      m.thigh !== undefined && m.thigh !== null && m.thigh !== '' ? Number(m.thigh) : null;
+
+    if (abdomenRaw !== null && (!Number.isFinite(abdomenRaw) || abdomenRaw < 20 || abdomenRaw > 250)) {
+      return res.status(400).json({ error: 'Vòng bụng không hợp lệ (20 - 250 cm).' });
+    }
+    if (thighRaw !== null && (!Number.isFinite(thighRaw) || thighRaw < 15 || thighRaw > 150)) {
+      return res.status(400).json({ error: 'Vòng đùi không hợp lệ (15 - 150 cm).' });
+    }
+
+    const abdomen = abdomenRaw !== null ? Number(abdomenRaw.toFixed(1)) : null;
+    const thigh = thighRaw !== null ? Number(thighRaw.toFixed(1)) : null;
+    const bodyType = String(m.bodyType || 'Tiêu chuẩn').trim();
+
     const cleanMetric = {
       ...m,
+      bodyType,
+      abdomen: abdomen ?? undefined,
+      thigh: thigh ?? undefined,
       notes: String(m.notes || '').trim(),
     };
 
     await pool.query(
       `INSERT INTO health_metrics
-       (id, student_id, date, timestamp, weight, subcutaneous_fat, bone_calcium, body_water, muscle_mass, body_type, bmr, biological_age, visceral_fat, waist, notes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+       (id, student_id, date, timestamp, weight, subcutaneous_fat, bone_calcium, body_water, muscle_mass, body_type, bmr, biological_age, visceral_fat, abdomen, waist, thigh, notes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
        ON CONFLICT (id) DO UPDATE SET
          date = EXCLUDED.date,
          timestamp = EXCLUDED.timestamp,
@@ -1496,7 +1578,9 @@ app.post('/api/metrics', async (req, res) => {
          bmr = EXCLUDED.bmr,
          biological_age = EXCLUDED.biological_age,
          visceral_fat = EXCLUDED.visceral_fat,
+         abdomen = EXCLUDED.abdomen,
          waist = EXCLUDED.waist,
+         thigh = EXCLUDED.thigh,
          notes = EXCLUDED.notes`,
       [
         m.id,
@@ -1508,11 +1592,13 @@ app.post('/api/metrics', async (req, res) => {
         m.boneCalcium,
         m.bodyWater,
         m.muscleMass,
-        m.bodyType,
+        bodyType,
         m.bmr,
         m.biologicalAge,
         m.visceralFat,
+        abdomen,
         m.waist,
+        thigh,
         cleanMetric.notes,
       ]
     );
@@ -1547,6 +1633,10 @@ app.put('/api/metrics/:id', async (req, res) => {
     const biologicalAge = parseInt(String(m.biologicalAge), 10);
     const visceralFat = Number(m.visceralFat);
     const waist = Number(m.waist ?? existing.waist ?? 80);
+    const abdomen =
+      m.abdomen !== undefined && m.abdomen !== null && m.abdomen !== '' ? Number(m.abdomen) : null;
+    const thigh =
+      m.thigh !== undefined && m.thigh !== null && m.thigh !== '' ? Number(m.thigh) : null;
     const notes = String(m.notes ?? '').trim();
 
     if (
@@ -1559,9 +1649,11 @@ app.put('/api/metrics/:id', async (req, res) => {
       !Number.isFinite(bmr) || bmr < 500 || bmr > 5000 ||
       !Number.isFinite(biologicalAge) || biologicalAge < 1 || biologicalAge > 120 ||
       !Number.isFinite(visceralFat) || visceralFat < 1 || visceralFat > 30 ||
-      !Number.isFinite(waist) || waist < 20 || waist > 250
+      !Number.isFinite(waist) || waist < 20 || waist > 250 ||
+      (abdomen !== null && (!Number.isFinite(abdomen) || abdomen < 20 || abdomen > 250)) ||
+      (thigh !== null && (!Number.isFinite(thigh) || thigh < 15 || thigh > 150))
     ) {
-      return res.status(400).json({ error: 'Giá trị chỉ số không hợp lệ. Vui lòng kiểm tra lại (mỡ nội tạng từ 1.0 - 30.0).' });
+      return res.status(400).json({ error: 'Giá trị chỉ số không hợp lệ. Vui lòng kiểm tra lại (mỡ nội tạng từ 1.0 - 30.0, số đo 3 vòng hợp lệ).' });
     }
 
     const updateRes = await pool.query(
@@ -1577,9 +1669,11 @@ app.put('/api/metrics/:id', async (req, res) => {
            bmr = $9,
            biological_age = $10,
            visceral_fat = $11,
-           waist = $12,
-           notes = $13
-       WHERE id = $14
+           abdomen = $12,
+           waist = $13,
+           thigh = $14,
+           notes = $15
+       WHERE id = $16
        RETURNING *`,
       [
         date,
@@ -1593,7 +1687,9 @@ app.put('/api/metrics/:id', async (req, res) => {
         bmr,
         biologicalAge,
         Number(visceralFat.toFixed(1)),
+        abdomen !== null ? Number(abdomen.toFixed(1)) : null,
         Number(waist.toFixed(1)),
+        thigh !== null ? Number(thigh.toFixed(1)) : null,
         notes,
         id,
       ]
@@ -1638,12 +1734,20 @@ app.post('/api/advices', async (req, res) => {
     await ensureDbReady();
     const a = req.body;
     await pool.query(
-      `INSERT INTO ai_advices (id, student_id, metric_record_id, date, status, ai_draft_content, trainer_edited_content, trainer_note, approved_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO ai_advices (
+         id, student_id, metric_record_id, date, status, ai_draft_content,
+         trainer_edited_content, trainer_note, approved_at,
+         source, model_name, prompt_hash, error_note
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        ON CONFLICT (id) DO UPDATE SET
          ai_draft_content = EXCLUDED.ai_draft_content,
          trainer_edited_content = EXCLUDED.trainer_edited_content,
-         approved_at = EXCLUDED.approved_at`,
+         approved_at = EXCLUDED.approved_at,
+         source = EXCLUDED.source,
+         model_name = EXCLUDED.model_name,
+         prompt_hash = EXCLUDED.prompt_hash,
+         error_note = EXCLUDED.error_note`,
       [
         a.id,
         a.studentId,
@@ -1654,6 +1758,10 @@ app.post('/api/advices', async (req, res) => {
         a.trainerEditedContent || null,
         a.trainerNote || null,
         a.approvedAt || null,
+        a.source === 'gemini-ai' ? 'gemini-ai' : 'fallback-rule',
+        a.modelName || null,
+        a.promptHash || null,
+        a.errorNote || null,
       ]
     );
     return res.status(201).json(a);
@@ -1673,14 +1781,22 @@ app.put('/api/advices/:id', async (req, res) => {
         ai_draft_content = COALESCE($2, ai_draft_content),
         trainer_edited_content = $3,
         trainer_note = $4,
-        approved_at = $5
-       WHERE id = $6`,
+        approved_at = $5,
+        source = COALESCE($6, source),
+        model_name = $7,
+        prompt_hash = COALESCE($8, prompt_hash),
+        error_note = $9
+       WHERE id = $10`,
       [
         a.status,
         a.aiDraftContent ? JSON.stringify(a.aiDraftContent) : null,
         a.trainerEditedContent,
         a.trainerNote,
         a.approvedAt,
+        a.source || null,
+        a.modelName ?? null,
+        a.promptHash || null,
+        a.errorNote ?? null,
         id,
       ]
     );
@@ -1690,28 +1806,123 @@ app.put('/api/advices/:id', async (req, res) => {
   }
 });
 
-function parseGeminiJson(rawText: string): any {
-  const cleaned = rawText
-    .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
+// ============================================================
+// AI LAYER: Rate Limit (Serverless-safe PostgreSQL) & Endpoints
+// ============================================================
+
+const AI_HOURLY_RATE_LIMIT = 80;
+
+function resolveActorKey(req: express.Request): string {
+  const headerUser = req.headers['x-auth-username'];
+  if (typeof headerUser === 'string' && headerUser.trim()) {
+    return `user:${headerUser.trim().slice(0, 80)}`;
+  }
+  const forwarded = req.headers['x-forwarded-for'];
+  const ip =
+    typeof forwarded === 'string'
+      ? forwarded.split(',')[0].trim()
+      : req.socket.remoteAddress || 'unknown';
+  return `ip:${ip.slice(0, 80)}`;
+}
+
+async function checkAndLogAiRateLimit(
+  actorKey: string,
+  endpoint: string
+): Promise<{ allowed: boolean; remaining: number }> {
   try {
-    return JSON.parse(cleaned);
-  } catch {
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    await ensureDbReady();
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS cnt
+       FROM ai_usage_logs
+       WHERE actor_key = $1 AND created_at > NOW() - INTERVAL '1 hour'`,
+      [actorKey]
+    );
+    const currentCount = countRes.rows[0]?.cnt || 0;
+    if (currentCount >= AI_HOURLY_RATE_LIMIT) {
+      return { allowed: false, remaining: 0 };
     }
-    throw new Error('Không thể phân tích JSON từ phản hồi AI.');
+    return { allowed: true, remaining: Math.max(0, AI_HOURLY_RATE_LIMIT - currentCount - 1) };
+  } catch {
+    // Do not block AI if usage log table temporarily unavailable
+    return { allowed: true, remaining: AI_HOURLY_RATE_LIMIT };
   }
 }
 
-// AI Health Analysis Endpoint
+async function recordAiUsage(actorKey: string, endpoint: string, modelName?: string): Promise<void> {
+  try {
+    await pool.query(
+      `INSERT INTO ai_usage_logs (actor_key, endpoint, model_name) VALUES ($1, $2, $3)`,
+      [actorKey, endpoint, modelName || null]
+    );
+  } catch {
+    // Non-critical telemetry insert
+  }
+}
+
+async function loadStudentContextFromDb(studentId: string) {
+  await ensureDbReady();
+  const studentRes = await pool.query('SELECT * FROM students WHERE id = $1 LIMIT 1', [studentId]);
+  if (studentRes.rows.length === 0) {
+    return null;
+  }
+  const student = mapStudentRow(studentRes.rows[0]);
+  const [metricsRes, advicesRes, mealsRes] = await Promise.all([
+    pool.query(
+      'SELECT * FROM health_metrics WHERE student_id = $1 ORDER BY timestamp ASC',
+      [studentId]
+    ),
+    pool.query(
+      'SELECT * FROM ai_advices WHERE student_id = $1 ORDER BY date DESC, created_at DESC LIMIT 3',
+      [studentId]
+    ),
+    pool.query(
+      'SELECT * FROM meal_logs WHERE student_id = $1 ORDER BY date DESC, created_at DESC LIMIT 10',
+      [studentId]
+    ),
+  ]);
+
+  const metrics = metricsRes.rows.map(mapMetricRow);
+  const advices = advicesRes.rows.map(mapAdviceRow);
+  const meals = mealsRes.rows.map(mapMealRow);
+  const latestMetric = metrics[metrics.length - 1];
+  const previousMetric = metrics.length > 1 ? metrics[metrics.length - 2] : undefined;
+  const calorieAnalysis = latestMetric
+    ? calculateCalorieGoalBreakdown(
+        latestMetric.bmr,
+        latestMetric.weight,
+        student,
+        1.375,
+        latestMetric.visceralFat
+      )
+    : calculateCalorieGoalBreakdown(1550, student.targetMetrics?.targetWeight || 65, student, 1.375);
+  const anomalies = latestMetric ? detectAnomalies(student, latestMetric, metrics) : [];
+
+  return {
+    student,
+    metrics,
+    latestMetric,
+    previousMetric,
+    advices,
+    meals,
+    calorieAnalysis,
+    anomalies,
+  };
+}
+
+// Public AI configuration status (never exposes secrets)
+app.get('/api/ai/status', (_req, res) => {
+  return res.json({
+    configured: Boolean(getGeminiApiKey()),
+    primaryModel: PRIMARY_AI_MODEL,
+    fallbackModel: FALLBACK_AI_MODEL,
+    modelChain: AI_MODEL_CHAIN,
+  });
+});
+
+// 1. AI Health Analysis Endpoint (with prompt_hash cache + dual-model failover)
 app.post('/api/ai/analyze-health', async (req, res) => {
   try {
-    const { student, metric, previousMetric } = req.body;
+    const { student, metric, previousMetric, force } = req.body || {};
     if (!student || !metric) {
       return res.status(400).json({ error: 'Thiếu dữ liệu học viên hoặc chỉ số đo lường.' });
     }
@@ -1724,14 +1935,85 @@ app.post('/api/ai/analyze-health', async (req, res) => {
       metric.visceralFat
     );
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
-      const client = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
+    const promptHash = computePromptHash({
+      student: {
+        id: student.id,
+        gender: student.gender,
+        age: student.age,
+        height: student.height,
+        healthGoal: student.healthGoal,
+        targetWeight: student.targetMetrics?.targetWeight,
+        targetDurationWeeks: student.targetMetrics?.targetDurationWeeks,
+        targetVisceralFat: student.targetMetrics?.targetVisceralFat,
+      },
+      metric: {
+        date: metric.date,
+        weight: metric.weight,
+        subcutaneousFat: metric.subcutaneousFat,
+        boneCalcium: metric.boneCalcium,
+        bodyWater: metric.bodyWater,
+        muscleMass: metric.muscleMass,
+        bodyType: metric.bodyType,
+        bmr: metric.bmr,
+        biologicalAge: metric.biologicalAge,
+        visceralFat: metric.visceralFat,
+        waist: metric.waist,
+      },
+      previousMetric: previousMetric
+        ? {
+            date: previousMetric.date,
+            weight: previousMetric.weight,
+            muscleMass: previousMetric.muscleMass,
+            subcutaneousFat: previousMetric.subcutaneousFat,
+            bodyWater: previousMetric.bodyWater,
+            visceralFat: previousMetric.visceralFat,
+            biologicalAge: previousMetric.biologicalAge,
+          }
+        : null,
+    });
 
-      const userPrompt = `
+    // Check PostgreSQL prompt_hash cache unless trainer explicitly forced re-analysis
+    if (!force && student.id) {
+      try {
+        await ensureDbReady();
+        const cachedRes = await pool.query(
+          `SELECT ai_draft_content, model_name FROM ai_advices
+           WHERE student_id = $1 AND prompt_hash = $2 AND source = 'gemini-ai'
+           ORDER BY created_at DESC LIMIT 1`,
+          [student.id, promptHash]
+        );
+        if (cachedRes.rows.length > 0 && cachedRes.rows[0].ai_draft_content) {
+          const cachedAnalysis = cachedRes.rows[0].ai_draft_content;
+          cachedAnalysis.calorieAnalysis = calorieAnalysis;
+          cachedAnalysis.calorieTargetKcal = calorieAnalysis.targetDailyCalories;
+          return res.json({
+            success: true,
+            analysis: cachedAnalysis,
+            source: 'gemini-ai',
+            modelName: cachedRes.rows[0].model_name || PRIMARY_AI_MODEL,
+            fellBack: false,
+            cached: true,
+            promptHash,
+          });
+        }
+      } catch {
+        // Proceed to fresh Gemini call if cache lookup fails
+      }
+    }
+
+    const actorKey = resolveActorKey(req);
+    const rateCheck = await checkAndLogAiRateLimit(actorKey, 'analyze-health');
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        success: false,
+        fallbackRequired: true,
+        code: 'RATE_LIMITED',
+        error: 'Bạn đã đạt giới hạn lượt phân tích AI trong giờ. Vui lòng thử lại sau ít phút.',
+        calorieAnalysis,
+      });
+    }
+
+    const userPrompt = `
 HỌC VIÊN: ${student.fullName} (${student.gender}, ${student.age} tuổi, ${student.height}m).
 Mục tiêu sức khỏe: "${student.healthGoal}".
 CƠ SỞ TÍNH CALO (4 YẾU TỐ):
@@ -1755,12 +2037,11 @@ YÊU CẦU: Trả về JSON theo đúng 3 phần bắt buộc:
    - Dùng thuật ngữ "khối lượng xương" (không dùng "canxi xương"). Không khẳng định y khoa tuyệt đối; dùng diễn đạt an toàn (vd: "nguy cơ rối loạn chuyển hóa liên quan đến mỡ nội tạng hiện ở mức thấp"). Tránh lỗi dư dấu chấm (..).
 3. actionRecommendations: Khuyến nghị hành động định lượng cụ thể về Dinh dưỡng (phải phân tích rõ mức Calo tối đa nạp mỗi ngày nếu giảm cân hoặc tối thiểu nạp mỗi ngày nếu tăng cân dựa trên cân nặng hiện tại ${calorieAnalysis.currentWeightKg}kg, cân nặng mục tiêu ${calorieAnalysis.targetWeightKg}kg, thời gian ${calorieAnalysis.durationWeeks} tuần và mức mỡ nội tạng cấp ${metric.visceralFat}), Tập luyện, Lối sống & Chuyển hóa.`;
 
-      try {
-        const response = await client.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: userPrompt,
-          config: {
-            systemInstruction: `Bạn là Chuyên gia phân tích chỉ số cơ thể (BIA) và Huấn luyện viên thể hình chuyên nghiệp tại Trạm Tập.
+    try {
+      const result = await generateJsonWithFallback<any>({
+        contents: userPrompt,
+        config: {
+          systemInstruction: `Bạn là Chuyên gia phân tích chỉ số cơ thể (BIA) và Huấn luyện viên thể hình chuyên nghiệp tại Trạm Tập.
 GIỌNG ĐIỆU: Gần gũi, khích lệ nhưng khách quan, dễ hiểu với người không chuyên.
 QUY TẮC BẮT BUỘC:
 1. Đối chiếu ngưỡng tham chiếu theo giới tính & độ tuổi để đánh giá rõ Thấp / Đạt chuẩn / Hơi cao / Cao (đặc biệt tỷ lệ nước cơ thể và mỡ dưới da).
@@ -1768,133 +2049,750 @@ QUY TẮC BẮT BUỘC:
 3. Nếu có lần đo trước, phân tích ý nghĩa xu hướng (ví dụ: cân nặng giảm + cơ tăng + mỡ giảm = quá trình tăng cơ giảm mỡ hiệu quả). Nếu là lần đo đầu tiên, ghi nhận mốc chuẩn (baseline).
 4. Chuẩn hóa thuật ngữ: dùng "khối lượng xương" thay cho "canxi xương". KHÔNG dùng khẳng định y khoa tuyệt đối (như "bảo vệ an toàn khỏi các bệnh chuyển hóa", "không ghi nhận nguy cơ bệnh lý cấp tính"); thay bằng diễn đạt an toàn như "nguy cơ rối loạn chuyển hóa liên quan đến mỡ nội tạng hiện ở mức thấp". Kiểm tra kỹ chính tả và dấu câu (không dư "..").
 5. Phần 1 (warningMetrics) và Phần 3 (actionRecommendations) giữ đầy đủ định lượng Protein/Carb/Fat, Calo trần/sàn, bài tập kháng lực/Cardio Zone 2, lượng nước 40ml/kg.`,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                warningMetrics: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      name: { type: Type.STRING },
-                      value: { type: Type.STRING },
-                      standard: { type: Type.STRING },
-                      level: { type: Type.STRING, enum: ['danger', 'warning', 'safe'] },
-                      risk: { type: Type.STRING },
-                    },
-                    required: ['name', 'value', 'standard', 'level', 'risk'],
-                  },
-                },
-                deepAssessment: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              warningMetrics: {
+                type: Type.ARRAY,
+                items: {
                   type: Type.OBJECT,
                   properties: {
-                    overview: {
-                      type: Type.OBJECT,
-                      properties: {
-                        badge_text: { type: Type.STRING },
-                        badge_tone: { type: Type.STRING, enum: ['positive', 'neutral', 'warning', 'alert'] },
-                        analysis: { type: Type.STRING },
-                        action_tip: { type: Type.STRING },
-                      },
-                      required: ['badge_text', 'badge_tone', 'analysis', 'action_tip'],
-                    },
-                    body_matrix: {
-                      type: Type.OBJECT,
-                      properties: {
-                        badge_text: { type: Type.STRING },
-                        badge_tone: { type: Type.STRING, enum: ['positive', 'neutral', 'warning', 'alert'] },
-                        analysis: { type: Type.STRING },
-                        action_tip: { type: Type.STRING },
-                      },
-                      required: ['badge_text', 'badge_tone', 'analysis', 'action_tip'],
-                    },
-                    visceral_and_aging: {
-                      type: Type.OBJECT,
-                      properties: {
-                        badge_text: { type: Type.STRING },
-                        badge_tone: { type: Type.STRING, enum: ['positive', 'neutral', 'warning', 'alert'] },
-                        analysis: { type: Type.STRING },
-                        action_tip: { type: Type.STRING },
-                      },
-                      required: ['badge_text', 'badge_tone', 'analysis', 'action_tip'],
-                    },
-                    progress_comparison: {
-                      type: Type.OBJECT,
-                      properties: {
-                        badge_text: { type: Type.STRING },
-                        badge_tone: { type: Type.STRING, enum: ['positive', 'neutral', 'warning', 'alert'] },
-                        analysis: { type: Type.STRING },
-                        action_tip: { type: Type.STRING },
-                      },
-                      required: ['badge_text', 'badge_tone', 'analysis', 'action_tip'],
-                    },
-                    key_actions: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
+                    name: { type: Type.STRING },
+                    value: { type: Type.STRING },
+                    standard: { type: Type.STRING },
+                    level: { type: Type.STRING, enum: ['danger', 'warning', 'safe'] },
+                    risk: { type: Type.STRING },
                   },
-                  required: [
-                    'overview',
-                    'body_matrix',
-                    'visceral_and_aging',
-                    'progress_comparison',
-                    'key_actions',
-                  ],
+                  required: ['name', 'value', 'standard', 'level', 'risk'],
                 },
-                actionRecommendations: {
-                  type: Type.ARRAY,
-                  items: {
+              },
+              deepAssessment: {
+                type: Type.OBJECT,
+                properties: {
+                  overview: {
                     type: Type.OBJECT,
                     properties: {
-                      area: {
-                        type: Type.STRING,
-                        enum: ['Dinh dưỡng', 'Tập luyện', 'Lối sống & Chuyển hóa'],
-                      },
-                      action: { type: Type.STRING },
-                      target: { type: Type.STRING },
-                      notes: { type: Type.STRING },
+                      badge_text: { type: Type.STRING },
+                      badge_tone: { type: Type.STRING, enum: ['positive', 'neutral', 'warning', 'alert'] },
+                      analysis: { type: Type.STRING },
+                      action_tip: { type: Type.STRING },
                     },
-                    required: ['area', 'action', 'target'],
+                    required: ['badge_text', 'badge_tone', 'analysis', 'action_tip'],
+                  },
+                  body_matrix: {
+                    type: Type.OBJECT,
+                    properties: {
+                      badge_text: { type: Type.STRING },
+                      badge_tone: { type: Type.STRING, enum: ['positive', 'neutral', 'warning', 'alert'] },
+                      analysis: { type: Type.STRING },
+                      action_tip: { type: Type.STRING },
+                    },
+                    required: ['badge_text', 'badge_tone', 'analysis', 'action_tip'],
+                  },
+                  visceral_and_aging: {
+                    type: Type.OBJECT,
+                    properties: {
+                      badge_text: { type: Type.STRING },
+                      badge_tone: { type: Type.STRING, enum: ['positive', 'neutral', 'warning', 'alert'] },
+                      analysis: { type: Type.STRING },
+                      action_tip: { type: Type.STRING },
+                    },
+                    required: ['badge_text', 'badge_tone', 'analysis', 'action_tip'],
+                  },
+                  progress_comparison: {
+                    type: Type.OBJECT,
+                    properties: {
+                      badge_text: { type: Type.STRING },
+                      badge_tone: { type: Type.STRING, enum: ['positive', 'neutral', 'warning', 'alert'] },
+                      analysis: { type: Type.STRING },
+                      action_tip: { type: Type.STRING },
+                    },
+                    required: ['badge_text', 'badge_tone', 'analysis', 'action_tip'],
+                  },
+                  key_actions: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
                   },
                 },
-                summary: { type: Type.STRING },
-                nutritionAdvice: { type: Type.STRING },
-                workoutAdvice: { type: Type.STRING },
-                lifestyleTip: { type: Type.STRING },
-                waterTargetLiters: { type: Type.NUMBER },
-                calorieTargetKcal: { type: Type.INTEGER },
+                required: [
+                  'overview',
+                  'body_matrix',
+                  'visceral_and_aging',
+                  'progress_comparison',
+                  'key_actions',
+                ],
               },
-              required: [
-                'warningMetrics',
-                'deepAssessment',
-                'actionRecommendations',
-                'summary',
-                'nutritionAdvice',
-                'workoutAdvice',
-                'lifestyleTip',
-                'waterTargetLiters',
-                'calorieTargetKcal',
-              ],
+              actionRecommendations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    area: {
+                      type: Type.STRING,
+                      enum: ['Dinh dưỡng', 'Tập luyện', 'Lối sống & Chuyển hóa'],
+                    },
+                    action: { type: Type.STRING },
+                    target: { type: Type.STRING },
+                    notes: { type: Type.STRING },
+                  },
+                  required: ['area', 'action', 'target'],
+                },
+              },
+              summary: { type: Type.STRING },
+              nutritionAdvice: { type: Type.STRING },
+              workoutAdvice: { type: Type.STRING },
+              lifestyleTip: { type: Type.STRING },
+              waterTargetLiters: { type: Type.NUMBER },
+              calorieTargetKcal: { type: Type.INTEGER },
             },
+            required: [
+              'warningMetrics',
+              'deepAssessment',
+              'actionRecommendations',
+              'summary',
+              'nutritionAdvice',
+              'workoutAdvice',
+              'lifestyleTip',
+              'waterTargetLiters',
+              'calorieTargetKcal',
+            ],
           },
-        });
+        },
+        validator: (parsed) => Boolean(parsed && Array.isArray(parsed.warningMetrics)),
+      });
 
-        const rawText = response.text || '';
-        const parsed = parseGeminiJson(rawText);
-        if (parsed && Array.isArray(parsed.warningMetrics)) {
-          parsed.calorieAnalysis = calorieAnalysis;
-          parsed.calorieTargetKcal = calorieAnalysis.targetDailyCalories;
-          return res.json({ success: true, analysis: parsed, source: 'gemini-ai' });
-        }
-      } catch (geminiErr) {
-        console.warn('Gemini health analysis warning:', getErrMessage(geminiErr));
+      const parsed = result.data;
+      parsed.calorieAnalysis = calorieAnalysis;
+      parsed.calorieTargetKcal = calorieAnalysis.targetDailyCalories;
+
+      await recordAiUsage(actorKey, 'analyze-health', result.modelName);
+
+      return res.json({
+        success: true,
+        analysis: parsed,
+        source: 'gemini-ai',
+        modelName: result.modelName,
+        fellBack: result.fellBack,
+        cached: false,
+        promptHash,
+      });
+    } catch (aiErr) {
+      const classified = classifyGeminiError(aiErr);
+      return res.status(classified.status).json({
+        success: false,
+        fallbackRequired: true,
+        code: classified.code,
+        error: classified.message,
+        retryable: classified.retryable,
+        calorieAnalysis,
+        promptHash,
+      });
+    }
+  } catch (err: unknown) {
+    return res.status(500).json({ error: getErrMessage(err) });
+  }
+});
+
+// 2. AI Meal Analyzer Endpoint (Multimodal image + text -> Calo/Macros)
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+app.post('/api/ai/analyze-meal', async (req, res) => {
+  try {
+    const { studentId, mealType, description, imageBase64, mimeType, date } = req.body || {};
+
+    if (!studentId || typeof studentId !== 'string') {
+      return res.status(400).json({ error: 'Thiếu mã học viên (studentId).' });
+    }
+
+    const cleanDesc = typeof description === 'string' ? description.trim().slice(0, 1000) : '';
+    const hasImage = typeof imageBase64 === 'string' && imageBase64.trim().length > 0;
+    if (!cleanDesc && !hasImage) {
+      return res.status(400).json({
+        error: 'Vui lòng tải ảnh bữa ăn hoặc nhập mô tả món ăn để AI phân tích.',
+      });
+    }
+
+    if (hasImage) {
+      if (!mimeType || !ALLOWED_IMAGE_MIMES.has(mimeType)) {
+        return res.status(400).json({
+          error: 'Định dạng ảnh không hỗ trợ. Chỉ chấp nhận JPG, PNG hoặc WebP.',
+        });
+      }
+      if (imageBase64.length > 5_500_000) {
+        return res.status(400).json({
+          error: 'Ảnh quá lớn. Vui lòng chọn ảnh nhỏ hơn 4MB.',
+        });
       }
     }
 
-    return res.json({ success: false, fallbackRequired: true, calorieAnalysis });
+    const ctx = await loadStudentContextFromDb(studentId);
+    if (!ctx) {
+      return res.status(404).json({ error: 'Không tìm thấy hồ sơ học viên.' });
+    }
+
+    const actorKey = resolveActorKey(req);
+    const rateCheck = await checkAndLogAiRateLimit(actorKey, 'analyze-meal');
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        error: 'Bạn đã đạt giới hạn lượt phân tích AI trong giờ. Vui lòng thử lại sau.',
+      });
+    }
+
+    const targetDate = typeof date === 'string' && date ? date : new Date().toISOString().split('T')[0];
+    const todayMeals = ctx.meals.filter(
+      (m) => m.date === targetDate && m.mealType !== 'Phiếu ăn 30 ngày'
+    );
+    const consumedTodayKcal = todayMeals.reduce((sum, m) => sum + (m.estimatedCalories || 0), 0);
+    const remainingKcal = Math.max(
+      0,
+      ctx.calorieAnalysis.targetDailyCalories - consumedTodayKcal
+    );
+
+    const promptText = `
+HỒ SƠ HỌC VIÊN: ${ctx.student.fullName} (${ctx.student.gender}, ${ctx.student.age} tuổi).
+Mục tiêu: "${ctx.student.healthGoal}".
+- Chỉ tiêu Calo ngày: ${ctx.calorieAnalysis.targetDailyCalories} Kcal (Đạm: ${ctx.calorieAnalysis.recommendedMacros.proteinGrams}g, Carb: ${ctx.calorieAnalysis.recommendedMacros.carbsGrams}g, Fat: ${ctx.calorieAnalysis.recommendedMacros.fatGrams}g).
+- Đã nạp hôm nay (${targetDate}): ${consumedTodayKcal} Kcal. Còn lại: ${remainingKcal} Kcal.
+- Mỡ nội tạng gần nhất: ${ctx.latestMetric ? `Cấp ${ctx.latestMetric.visceralFat}` : 'Chưa rõ'}.
+
+LOẠI BỮA ĂN: ${mealType || 'Bữa trưa'}.
+MÔ TẢ TỪ NGƯỜI DÙNG: ${cleanDesc || '(Người dùng chỉ gửi ảnh, hãy nhận diện món ăn trong ảnh)'}.
+
+YÊU CẦU:
+1. Nhận diện chi tiết từng món ăn Việt Nam/quốc tế trong ảnh hoặc mô tả, ước lượng khẩu phần hợp lý (theo bát/đĩa/gram).
+2. Tính tổng Calo, Protein (g), Carbs (g), Fat (g) sát thực tế dinh dưỡng.
+3. Chấm điểm phù hợp (healthScore 1-10) và verdict ("phu_hop" | "hoi_du_calo" | "thieu_dam" | "can_dieu_chinh").
+4. Viết nutritionAdvice (2-3 câu ngắn gọn, thực tế) đối chiếu trực tiếp với hạn mức Calo còn lại (${remainingKcal} Kcal) và mỡ nội tạng của học viên.
+5. Viết suggestedSwap (1 câu gợi ý điều chỉnh nhỏ để bữa ăn tối ưu hơn).`;
+
+    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+    if (hasImage) {
+      const strippedBase64 = imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '').trim();
+      parts.push({
+        inlineData: {
+          mimeType,
+          data: strippedBase64,
+        },
+      });
+    }
+    parts.push({ text: promptText });
+
+    const result = await generateJsonWithFallback<any>({
+      contents: { parts },
+      config: {
+        systemInstruction:
+          'Bạn là Chuyên gia Dinh dưỡng Thể thao am hiểu sâu món ăn Việt Nam (cơm tấm, phở, bún bò, ức gà, trứng, rau luộc, thực phẩm bổ sung...). Luôn ước lượng định lượng chính xác, thực tế, dễ hiểu và khích lệ học viên.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            foodSummary: { type: Type.STRING },
+            items: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  portion: { type: Type.STRING },
+                  calories: { type: Type.INTEGER },
+                  protein: { type: Type.NUMBER },
+                  carbs: { type: Type.NUMBER },
+                  fat: { type: Type.NUMBER },
+                },
+                required: ['name', 'portion', 'calories', 'protein', 'carbs', 'fat'],
+              },
+            },
+            totalCalories: { type: Type.INTEGER },
+            protein: { type: Type.NUMBER },
+            carbs: { type: Type.NUMBER },
+            fat: { type: Type.NUMBER },
+            healthScore: { type: Type.INTEGER },
+            verdict: {
+              type: Type.STRING,
+              enum: ['phu_hop', 'hoi_du_calo', 'thieu_dam', 'can_dieu_chinh'],
+            },
+            nutritionAdvice: { type: Type.STRING },
+            suggestedSwap: { type: Type.STRING },
+          },
+          required: [
+            'foodSummary',
+            'items',
+            'totalCalories',
+            'protein',
+            'carbs',
+            'fat',
+            'healthScore',
+            'verdict',
+            'nutritionAdvice',
+          ],
+        },
+      },
+      validator: (parsed) => Boolean(parsed && typeof parsed.totalCalories === 'number' && Array.isArray(parsed.items)),
+    });
+
+    await recordAiUsage(actorKey, 'analyze-meal', result.modelName);
+
+    return res.json({
+      success: true,
+      analysis: result.data,
+      dailyContext: {
+        date: targetDate,
+        targetDailyCalories: ctx.calorieAnalysis.targetDailyCalories,
+        consumedTodayKcal,
+        remainingBeforeMealKcal: remainingKcal,
+        remainingAfterMealKcal:
+          ctx.calorieAnalysis.targetDailyCalories - consumedTodayKcal - (result.data.totalCalories || 0),
+      },
+      modelName: result.modelName,
+      fellBack: result.fellBack,
+    });
   } catch (err: unknown) {
-    return res.status(500).json({ error: getErrMessage(err) });
+    const classified = err instanceof AIServiceError ? err : classifyGeminiError(err);
+    return res.status(classified.status).json({
+      error: classified.message,
+      code: classified.code,
+      retryable: classified.retryable,
+    });
+  }
+});
+
+// 3. AI Contextual Coach Chat (PostgreSQL history + SSE Streaming)
+app.get('/api/ai/chat/:studentId', async (req, res) => {
+  try {
+    await ensureDbReady();
+    const { studentId } = req.params;
+    const result = await pool.query(
+      `SELECT id, student_id, sender_role, author_role, content, model_name, created_at
+       FROM ai_chat_messages
+       WHERE student_id = $1
+       ORDER BY created_at ASC
+       LIMIT 50`,
+      [studentId]
+    );
+    return res.json(
+      result.rows.map((r) => ({
+        id: r.id,
+        studentId: r.student_id,
+        senderRole: r.sender_role,
+        authorRole: r.author_role,
+        content: r.content,
+        modelName: r.model_name || undefined,
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+      }))
+    );
+  } catch (err: unknown) {
+    return handleDbRouteError(res, err);
+  }
+});
+
+app.delete('/api/ai/chat/:studentId', async (req, res) => {
+  try {
+    await ensureDbReady();
+    const { studentId } = req.params;
+    await pool.query('DELETE FROM ai_chat_messages WHERE student_id = $1', [studentId]);
+    return res.json({ success: true });
+  } catch (err: unknown) {
+    return handleDbRouteError(res, err);
+  }
+});
+
+app.post('/api/ai/chat', async (req, res) => {
+  const { studentId, message, authorRole } = req.body || {};
+  if (!studentId || typeof studentId !== 'string') {
+    return res.status(400).json({ error: 'Thiếu mã học viên (studentId).' });
+  }
+  const cleanMessage = typeof message === 'string' ? message.trim() : '';
+  if (!cleanMessage || cleanMessage.length > 2000) {
+    return res.status(400).json({
+      error: 'Câu hỏi không được để trống và tối đa 2000 ký tự.',
+    });
+  }
+
+  const safeAuthorRole =
+    authorRole === 'admin' || authorRole === 'trainer' || authorRole === 'student'
+      ? authorRole
+      : 'trainer';
+
+  try {
+    const ctx = await loadStudentContextFromDb(studentId);
+    if (!ctx) {
+      return res.status(404).json({ error: 'Không tìm thấy hồ sơ học viên.' });
+    }
+
+    const actorKey = resolveActorKey(req);
+    const rateCheck = await checkAndLogAiRateLimit(actorKey, 'chat');
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        error: 'Bạn đã đạt giới hạn lượt chat AI trong giờ. Vui lòng thử lại sau ít phút.',
+      });
+    }
+
+    // Load last 12 messages BEFORE inserting the new turn
+    const historyRes = await pool.query(
+      `SELECT sender_role, content
+       FROM ai_chat_messages
+       WHERE student_id = $1
+       ORDER BY created_at DESC
+       LIMIT 12`,
+      [studentId]
+    );
+    const recentHistory = historyRes.rows.reverse();
+
+    const userMsgId = `chat-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    await pool.query(
+      `INSERT INTO ai_chat_messages (id, student_id, sender_role, author_role, content)
+       VALUES ($1, $2, 'user', $3, $4)`,
+      [userMsgId, studentId, safeAuthorRole, cleanMessage]
+    );
+
+    const recentMetricsSummary = ctx.metrics
+      .slice(-5)
+      .map(
+        (m) =>
+          `- ${m.date}: Cân ${m.weight}kg, Cơ ${m.muscleMass}kg, Mỡ dưới da ${m.subcutaneousFat}%, Nước ${m.bodyWater}%, Mỡ nội tạng Cấp ${m.visceralFat}, Tuổi SH ${m.biologicalAge}, BMR ${m.bmr}, Eo ${m.waist}cm`
+      )
+      .join('\n');
+
+    const anomalySummary =
+      ctx.anomalies.length > 0
+        ? ctx.anomalies.map((a) => `- [${a.severity}] ${a.title}: ${a.message}`).join('\n')
+        : 'Không có cảnh báo bất thường cấp bách.';
+
+    const systemInstruction = `Bạn là Trợ lý AI Chuyên gia Dinh dưỡng & Huấn luyện Thể hình của FitTrack Pro.
+NGƯỜI ĐANG HỎI: ${safeAuthorRole === 'student' ? `Chính học viên (${ctx.student.fullName})` : 'Huấn luyện viên / Admin đang quản lý học viên này'}.
+HỒ SƠ HỌC VIÊN THỰC TẾ TỪ HỆ THỐNG:
+- Họ tên: ${ctx.student.fullName} (${ctx.student.gender}, ${ctx.student.age} tuổi, cao ${ctx.student.height}m)
+- Mục tiêu: ${ctx.student.healthGoal}
+- Chỉ tiêu Calo: ${ctx.calorieAnalysis.targetDailyCalories} Kcal/ngày (${ctx.calorieAnalysis.label}) • Đạm ${ctx.calorieAnalysis.recommendedMacros.proteinGrams}g • Tinh bột ${ctx.calorieAnalysis.recommendedMacros.carbsGrams}g • Chất béo ${ctx.calorieAnalysis.recommendedMacros.fatGrams}g (TDEE: ${ctx.calorieAnalysis.tdee} Kcal)
+- Lịch sử 5 lần cân đo gần nhất:
+${recentMetricsSummary || '(Chưa có dữ liệu cân đo)'}
+- Cảnh báo tự động hiện tại:
+${anomalySummary}
+
+NGUYÊN TẮC TRẢ LỜI:
+1. Trả lời bằng tiếng Việt rõ ràng, súc tích, có con số định lượng cụ thể (gram, Kcal, phút, buổi/tuần) dựa đúng dữ liệu học viên ở trên.
+2. Dùng **...** để in đậm các con số và đầu mục quan trọng; dùng gạch đầu dòng gọn gàng.
+3. Không chẩn đoán bệnh y khoa thay bác sĩ; nếu có dấu hiệu bệnh lý nặng, khuyên đi khám chuyên khoa.
+4. Nếu người hỏi là học viên, xưng hô thân thiện ("bạn"); nếu là HLV, tư vấn theo góc nhìn chuyên môn huấn luyện.`;
+
+    const contents = [
+      ...recentHistory.map((h) => ({
+        role: h.sender_role === 'model' ? 'model' : 'user',
+        parts: [{ text: h.content }],
+      })),
+      {
+        role: 'user',
+        parts: [{ text: cleanMessage }],
+      },
+    ];
+
+    const streamResult = await generateStreamWithFallback({
+      contents,
+      config: {
+        systemInstruction,
+      },
+    });
+
+    // Begin SSE response
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    res.write(
+      `data: ${JSON.stringify({
+        type: 'meta',
+        userMessageId: userMsgId,
+        modelName: streamResult.modelName,
+        fellBack: streamResult.fellBack,
+      })}\n\n`
+    );
+
+    let fullReply = '';
+    try {
+      for await (const chunk of streamResult.stream) {
+        const chunkText = chunk.text || '';
+        if (chunkText) {
+          fullReply += chunkText;
+          res.write(`data: ${JSON.stringify({ type: 'chunk', text: chunkText })}\n\n`);
+        }
+      }
+
+      const modelMsgId = `chat-m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const finalText = fullReply.trim() || 'Xin lỗi, tôi chưa nhận được nội dung phản hồi. Vui lòng thử hỏi lại.';
+      await pool.query(
+        `INSERT INTO ai_chat_messages (id, student_id, sender_role, author_role, content, model_name)
+         VALUES ($1, $2, 'model', $3, $4, $5)`,
+        [modelMsgId, studentId, safeAuthorRole, finalText, streamResult.modelName]
+      );
+
+      await recordAiUsage(actorKey, 'chat', streamResult.modelName);
+
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'done',
+          messageId: modelMsgId,
+          modelName: streamResult.modelName,
+          fellBack: streamResult.fellBack,
+        })}\n\n`
+      );
+      res.end();
+    } catch (streamErr) {
+      const classified = classifyGeminiError(streamErr);
+      res.write(`data: ${JSON.stringify({ type: 'error', error: classified.message })}\n\n`);
+      res.end();
+    }
+  } catch (err: unknown) {
+    const classified = err instanceof AIServiceError ? err : classifyGeminiError(err);
+    if (!res.headersSent) {
+      return res.status(classified.status).json({
+        error: classified.message,
+        code: classified.code,
+        retryable: classified.retryable,
+      });
+    }
+    res.write(`data: ${JSON.stringify({ type: 'error', error: classified.message })}\n\n`);
+    res.end();
+  }
+});
+
+// 4. AI Intervention Plan Generator (Vietnamese Meal Plan + 7-Day Workout Plan)
+app.get('/api/ai/plans/:studentId', async (req, res) => {
+  try {
+    await ensureDbReady();
+    const { studentId } = req.params;
+    const result = await pool.query(
+      `SELECT id, student_id, focus_type, calorie_target, plan_content, model_name, created_by_role, created_at
+       FROM ai_plans
+       WHERE student_id = $1
+       ORDER BY created_at DESC
+       LIMIT 10`,
+      [studentId]
+    );
+    return res.json(
+      result.rows.map((r) => ({
+        id: r.id,
+        studentId: r.student_id,
+        focusType: r.focus_type,
+        calorieTarget: r.calorie_target,
+        planContent: r.plan_content,
+        modelName: r.model_name || undefined,
+        createdByRole: r.created_by_role || 'trainer',
+        createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+      }))
+    );
+  } catch (err: unknown) {
+    return handleDbRouteError(res, err);
+  }
+});
+
+app.delete('/api/ai/plans/:id', async (req, res) => {
+  try {
+    await ensureDbReady();
+    const { id } = req.params;
+    await pool.query('DELETE FROM ai_plans WHERE id = $1', [id]);
+    return res.json({ success: true });
+  } catch (err: unknown) {
+    return handleDbRouteError(res, err);
+  }
+});
+
+app.post('/api/ai/generate-plan', async (req, res) => {
+  try {
+    const { studentId, focusType, notes, authorRole } = req.body || {};
+    if (!studentId || typeof studentId !== 'string') {
+      return res.status(400).json({ error: 'Thiếu mã học viên (studentId).' });
+    }
+
+    const allowedFocus = new Set(['plateau_break', 'visceral_fat', 'muscle_gain', 'balanced']);
+    const safeFocus =
+      typeof focusType === 'string' && allowedFocus.has(focusType) ? focusType : 'balanced';
+    const cleanNotes = typeof notes === 'string' ? notes.trim().slice(0, 500) : '';
+    const safeRole =
+      authorRole === 'admin' || authorRole === 'trainer' || authorRole === 'student'
+        ? authorRole
+        : 'trainer';
+
+    const ctx = await loadStudentContextFromDb(studentId);
+    if (!ctx) {
+      return res.status(404).json({ error: 'Không tìm thấy hồ sơ học viên.' });
+    }
+
+    const actorKey = resolveActorKey(req);
+    const rateCheck = await checkAndLogAiRateLimit(actorKey, 'generate-plan');
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        error: 'Bạn đã đạt giới hạn lượt tạo phác đồ AI trong giờ. Vui lòng thử lại sau.',
+      });
+    }
+
+    const focusLabels: Record<string, string> = {
+      plateau_break: 'Phá chững cân (Plateau Break) — kiểm soát tinh bột tinh chế, giữ đạm cao & đa dạng thực phẩm',
+      visceral_fat: 'Giảm mỡ nội tạng — cắt đường, đồ chiên rán, tăng rau xanh chất xơ & đạm nạc/cá béo tốt',
+      muscle_gain: 'Tăng cơ giảm mỡ — ưu tiên đạm nạc cao mỗi bữa, tinh bột hấp thu chậm & chất béo tốt',
+      balanced: 'Cân bằng bền vững — món ăn gia đình Việt Nam dễ nấu, bám sát hạn mức Calo hằng ngày',
+    };
+
+    const targetKcal = ctx.calorieAnalysis.targetDailyCalories;
+    const targetP = ctx.calorieAnalysis.recommendedMacros.proteinGrams;
+    const targetC = ctx.calorieAnalysis.recommendedMacros.carbsGrams;
+    const targetF = ctx.calorieAnalysis.recommendedMacros.fatGrams;
+
+    const userPrompt = `
+HỌC VIÊN: ${ctx.student.fullName} (${ctx.student.gender}, ${ctx.student.age} tuổi, cao ${ctx.student.height}m).
+Mục tiêu: "${ctx.student.healthGoal}".
+Trọng tâm thực đơn 7 ngày: ${focusLabels[safeFocus]}.
+Lưu ý dị ứng / sở thích ăn uống: ${cleanNotes || 'Không có'}.
+Chỉ số gần nhất: ${ctx.latestMetric ? `Cân ${ctx.latestMetric.weight}kg, Cơ ${ctx.latestMetric.muscleMass}kg, Mỡ dưới da ${ctx.latestMetric.subcutaneousFat}%, Mỡ nội tạng Cấp ${ctx.latestMetric.visceralFat}, Nước ${ctx.latestMetric.bodyWater}%` : 'Chưa có'}.
+Cảnh báo: ${ctx.anomalies.length > 0 ? ctx.anomalies.map((a) => a.title).join(', ') : 'Không có'}.
+
+MỤC TIÊU DINH DƯỠNG MỖI NGÀY (BẮT BUỘC BÁM SÁT ±8%):
+- Tổng Calo: ${targetKcal} Kcal/ngày
+- Đạm (Protein): ${targetP}g | Tinh bột (Carbs): ${targetC}g | Chất béo (Fat): ${targetF}g
+
+YÊU CẦU:
+1. Lập THỰC ĐƠN 7 NGÀY (đủ 7 ngày: "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ Nhật"). KHÔNG tạo lịch tập luyện.
+2. Mỗi ngày gồm đúng 4 bữa: "Sáng", "Trưa", "Phụ chiều", "Tối".
+3. Mỗi bữa ghi "dishes" thật súc tích, rõ món Việt + định lượng gram/chén/quả (VD: "150g ức gà áp chảo + 1 chén cơm gạo lứt (120g) + 150g bông cải luộc"). Tránh lặp y hệt món giữa các ngày liên tiếp; dùng nguyên liệu phổ biến dễ mua ở Việt Nam (trứng, ức gà, thịt nạc heo, cá thu/cá hồi/cá basa, đậu phụ, khoai lang, cơm gạo lứt/cơm trắng vừa đủ, rau luộc, trái cây ít đường).
+4. Tổng 4 bữa mỗi ngày phải sát mức ${targetKcal} Kcal và ~${targetP}g đạm.
+5. Viết "strategySummary" ngắn gọn (2 câu) và "shoppingTips" gồm 3–4 mẹo đi chợ / chuẩn bị đồ ăn gọn nhẹ cho cả tuần.`;
+
+    const result = await generateJsonWithFallback<any>({
+      contents: userPrompt,
+      config: {
+        systemInstruction:
+          'Bạn là Chuyên gia Dinh dưỡng Thể thao tại Việt Nam. Chỉ thiết kế thực đơn 7 ngày bằng món ăn Việt Nam thực tế, định lượng rõ ràng, Calo & Macro chính xác và súc tích để tối ưu tốc độ phản hồi.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            strategySummary: { type: Type.STRING },
+            dailyMenus: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  dayLabel: { type: Type.STRING },
+                  theme: { type: Type.STRING },
+                  meals: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        mealTime: { type: Type.STRING },
+                        dishes: { type: Type.STRING },
+                        calories: { type: Type.INTEGER },
+                        protein: { type: Type.INTEGER },
+                        carbs: { type: Type.INTEGER },
+                        fat: { type: Type.INTEGER },
+                      },
+                      required: ['mealTime', 'dishes', 'calories', 'protein', 'carbs', 'fat'],
+                    },
+                  },
+                },
+                required: ['dayLabel', 'theme', 'meals'],
+              },
+            },
+            shoppingTips: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+          },
+          required: ['title', 'strategySummary', 'dailyMenus', 'shoppingTips'],
+        },
+      },
+      timeoutMs: 28000,
+      validator: (parsed) =>
+        Boolean(parsed && Array.isArray(parsed.dailyMenus) && parsed.dailyMenus.length >= 5),
+    });
+
+    const planId = `plan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const rawData = result.data;
+
+    // Server-side deterministic summation so daily Calo & Macro totals ALWAYS match the 4 meals exactly
+    const normalizedDailyMenus = (rawData.dailyMenus || []).slice(0, 7).map((day: any, idx: number) => {
+      const meals = Array.isArray(day.meals)
+        ? day.meals.map((m: any) => ({
+            mealTime: String(m.mealTime || ''),
+            dishes: String(m.dishes || ''),
+            calories: Math.max(0, Math.round(Number(m.calories) || 0)),
+            protein: Math.max(0, Math.round(Number(m.protein) || 0)),
+            carbs: Math.max(0, Math.round(Number(m.carbs) || 0)),
+            fat: Math.max(0, Math.round(Number(m.fat) || 0)),
+          }))
+        : [];
+      const totalCalories = meals.reduce((s: number, m: any) => s + m.calories, 0);
+      const totalProtein = meals.reduce((s: number, m: any) => s + m.protein, 0);
+      const totalCarbs = meals.reduce((s: number, m: any) => s + m.carbs, 0);
+      const totalFat = meals.reduce((s: number, m: any) => s + m.fat, 0);
+
+      const defaultLabels = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'];
+      return {
+        dayLabel: String(day.dayLabel || defaultLabels[idx] || `Ngày ${idx + 1}`),
+        theme: String(day.theme || 'Cân bằng dinh dưỡng'),
+        totalCalories,
+        totalProtein,
+        totalCarbs,
+        totalFat,
+        meals,
+      };
+    });
+
+    const planContent = {
+      title: String(rawData.title || `Thực đơn 7 ngày (${targetKcal} Kcal/ngày)`),
+      strategySummary: String(rawData.strategySummary || ''),
+      targetDailyCalories: targetKcal,
+      targetMacros: {
+        protein: targetP,
+        carbs: targetC,
+        fat: targetF,
+      },
+      dailyMenus: normalizedDailyMenus,
+      shoppingTips: Array.isArray(rawData.shoppingTips)
+        ? rawData.shoppingTips.map((t: any) => String(t)).filter(Boolean)
+        : [],
+    };
+
+    await pool.query(
+      `INSERT INTO ai_plans (id, student_id, focus_type, calorie_target, plan_content, model_name, created_by_role)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+      [
+        planId,
+        studentId,
+        safeFocus,
+        targetKcal,
+        JSON.stringify(planContent),
+        result.modelName,
+        safeRole,
+      ]
+    );
+
+    await recordAiUsage(actorKey, 'generate-plan', result.modelName);
+
+    return res.status(201).json({
+      success: true,
+      plan: {
+        id: planId,
+        studentId,
+        focusType: safeFocus,
+        calorieTarget: targetKcal,
+        planContent,
+        modelName: result.modelName,
+        createdByRole: safeRole,
+        createdAt: new Date().toISOString(),
+      },
+      modelName: result.modelName,
+      fellBack: result.fellBack,
+    });
+  } catch (err: unknown) {
+    const classified = err instanceof AIServiceError ? err : classifyGeminiError(err);
+    return res.status(classified.status).json({
+      error: classified.message,
+      code: classified.code,
+      retryable: classified.retryable,
+    });
   }
 });
 

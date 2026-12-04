@@ -619,6 +619,17 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ student }) => {
                             <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
                               Kỳ đo: {latestAdvice.date}
                             </span>
+                            {latestAdvice.source === 'gemini-ai' ? (
+                              <span className="text-[10px] font-extrabold text-teal-800 bg-teal-100 border border-teal-200 px-2 py-0.5 rounded-full">
+                                {latestAdvice.modelName?.includes('3.1-flash-lite')
+                                  ? 'Gemini 3.1 Flash Lite'
+                                  : 'Gemini 4 Hydrogen'}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full">
+                                Phân tích nhanh dự phòng
+                              </span>
+                            )}
                             {alertCount > 0 && (
                               <span className="text-[10px] font-extrabold text-rose-700 bg-rose-100 border border-rose-200 px-2 py-0.5 rounded-full">
                                 {alertCount} cảnh báo
@@ -949,7 +960,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ student }) => {
 
           <div className="bg-white rounded-3xl p-5 border border-slate-200/90 shadow-xs">
             <h3 className="font-bold text-slate-900 text-sm mb-3">
-              Lịch Sử 10 Chỉ Số Cân Đo (Read-Only)
+              Lịch Sử Chỉ Số Cân Đo (Read-Only)
             </h3>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
@@ -960,11 +971,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ student }) => {
                     <th className="py-2.5 px-3 font-bold">Mỡ Dưới Da</th>
                     <th className="py-2.5 px-3 font-bold">Lượng Nước</th>
                     <th className="py-2.5 px-3 font-bold">Cơ Bắp</th>
-                    <th className="py-2.5 px-3 font-bold">Thể Hình</th>
                     <th className="py-2.5 px-3 font-bold">BMR</th>
                     <th className="py-2.5 px-3 font-bold">Tuổi Sinh Học</th>
                     <th className="py-2.5 px-3 font-bold">Mỡ Nội Tạng</th>
-                    <th className="py-2.5 px-3 font-bold">Vòng Eo</th>
+                    <th className="py-2.5 px-3 font-bold whitespace-nowrap">
+                      <div>Số Đo</div>
+                      <div className="text-[10px] font-medium text-slate-400">
+                        Bụng - Eo - Đùi (cm)
+                      </div>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -975,11 +990,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({ student }) => {
                       <td className="py-3 px-3">{m.subcutaneousFat}%</td>
                       <td className="py-3 px-3 text-cyan-700 font-semibold">{m.bodyWater}%</td>
                       <td className="py-3 px-3 text-emerald-700 font-bold">{m.muscleMass} kg</td>
-                      <td className="py-3 px-3">{m.bodyType}</td>
                       <td className="py-3 px-3">{m.bmr}</td>
                       <td className="py-3 px-3">{m.biologicalAge}</td>
                       <td className="py-3 px-3 font-bold text-rose-700">Cấp {m.visceralFat}</td>
-                      <td className="py-3 px-3 font-semibold text-amber-700">{m.waist} cm</td>
+                      <td
+                        className="py-3 px-3 font-semibold text-amber-700 whitespace-nowrap tabular-nums"
+                        title="Vòng bụng - Vòng eo - Vòng đùi (cm)"
+                      >
+                        {m.abdomen ?? '—'} - {m.waist ?? '—'} - {m.thigh ?? '—'}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

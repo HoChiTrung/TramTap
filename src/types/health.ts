@@ -84,8 +84,10 @@ export interface HealthMetricRecord {
   bodyType: BodyTypeClassification; // 6. Thể hình (Phân loại)
   bmr: number; // 7. Năng lượng khi nghỉ ngơi (Calories, 500 - 5000)
   biologicalAge: number; // 8. Tuổi sinh học (Tuổi, 1 - 120)
-  visceralFat: number; // 9. Mỡ nội tạng (Chỉ số/Cấp, 1 - 30)
-  waist: number; // 10. Vòng eo (cm, 30.0 - 200.0)
+  visceralFat: number; // 8. Mỡ nội tạng (Chỉ số/Cấp, 1 - 30)
+  abdomen?: number; // Số đo vòng bụng (cm, 20.0 - 250.0)
+  waist: number; // Số đo vòng eo (cm, 20.0 - 250.0)
+  thigh?: number; // Số đo vòng đùi (cm, 15.0 - 150.0)
   notes?: string;
 }
 
@@ -190,6 +192,80 @@ export interface AIAdviceRecord {
   trainerEditedContent?: string;
   trainerNote?: string;
   approvedAt?: string;
+  source?: 'gemini-ai' | 'fallback-rule';
+  modelName?: string;
+  promptHash?: string;
+  errorNote?: string;
+}
+
+export interface AIMealAnalysisResult {
+  foodSummary: string;
+  items: MealItem[];
+  totalCalories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  healthScore: number; // 1 - 10
+  verdict: 'phu_hop' | 'hoi_du_calo' | 'thieu_dam' | 'can_dieu_chinh';
+  nutritionAdvice: string;
+  suggestedSwap?: string;
+}
+
+export interface AIChatMessage {
+  id: string;
+  studentId: string;
+  senderRole: 'user' | 'model';
+  authorRole: UserRole;
+  content: string;
+  modelName?: string;
+  createdAt: string;
+}
+
+export interface AIPlanMealSlot {
+  mealTime: string;
+  dishes: string;
+  gramsDetail?: string;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+}
+
+export interface AIPlanDayMenu {
+  dayLabel: string; // "Thứ 2" .. "Chủ Nhật"
+  theme: string; // Short daily theme
+  totalCalories: number;
+  totalProtein: number;
+  totalCarbs: number;
+  totalFat: number;
+  meals: AIPlanMealSlot[];
+}
+
+export interface AIInterventionPlanContent {
+  title: string;
+  strategySummary: string;
+  targetDailyCalories: number;
+  targetMacros: {
+    protein: number;
+    carbs: number;
+    fat: number;
+  };
+  dailyMenus?: AIPlanDayMenu[];
+  shoppingTips?: string[];
+  // Legacy fields kept optional for backward compatibility with existing DB rows
+  mealPlan?: AIPlanMealSlot[];
+  keyCheckpoints?: string[];
+}
+
+export interface AIInterventionPlanRecord {
+  id: string;
+  studentId: string;
+  focusType: 'plateau_break' | 'visceral_fat' | 'muscle_gain' | 'balanced';
+  calorieTarget: number;
+  planContent: AIInterventionPlanContent;
+  modelName?: string;
+  createdByRole?: UserRole;
+  createdAt: string;
 }
 
 export interface HealthScoreBreakdown {

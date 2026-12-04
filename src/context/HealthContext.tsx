@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   StudentProfile,
   HealthMetricRecord,
@@ -71,6 +71,11 @@ interface HealthContextType {
   getStudentMetrics: (studentId: string) => HealthMetricRecord[];
   advices: AIAdviceRecord[];
   getStudentAdvices: (studentId: string) => AIAdviceRecord[];
+  analyzingAdviceIds: Record<string, boolean>;
+  reanalyzeAdvice: (
+    studentId: string,
+    adviceId: string
+  ) => Promise<{ success: boolean; error?: string; modelName?: string }>;
   meals: MealLog[];
   getStudentMeals: (studentId: string) => MealLog[];
   workouts: WorkoutLog[];
@@ -231,6 +236,8 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [advices, setAdvices] = useState<AIAdviceRecord[]>(() =>
     Array.isArray(initialCache.advices) ? initialCache.advices : []
   );
+  const [analyzingAdviceIds, setAnalyzingAdviceIds] = useState<Record<string, boolean>>({});
+  const goalReanalyzeTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const [meals, setMeals] = useState<MealLog[]>(() =>
     Array.isArray(initialCache.meals) ? initialCache.meals : []
   );
@@ -815,7 +822,7 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       await fetchUsersList();
     }
 
-    // Recalculate AI advice for latest measurement when target weight / duration changes
+    // Recalculate advice & trigger debounced Gemini AI re-analysis when target weight / duration changes
     const studentHistory = getStudentMetrics(student.id);
     const latestRecord = studentHistory[studentHistory.length - 1];
     const previousRecord =
@@ -823,12 +830,17 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     if (latestRecord) {
       const updatedContent = generateInstantAIAdvice(student, latestRecord, previousRecord);
-      const existingAdvice = advices.find((a) => a.studentId === student.id);
+      const existingAdvice =
+        advices.find((a) => a.studentId === student.id && a.metricRecordId === latestRecord.id) ||
+        advices.find((a) => a.studentId === student.id);
       if (existingAdvice) {
         const updatedAdvice: AIAdviceRecord = {
           ...existingAdvice,
           aiDraftContent: updatedContent,
           trainerEditedContent: updatedContent.summary,
+          source: 'fallback-rule',
+          modelName: undefined,
+          errorNote: undefined,
         };
         const advRes = await fetch(apiUrl(`/api/advices/${existingAdvice.id}`), {
           method: 'PUT',
@@ -840,6 +852,16 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             prev.map((a) => (a.id === existingAdvice.id ? updatedAdvice : a))
           );
         }
+
+        // Debounce Gemini AI call on goal/profile edits to avoid spamming API
+        if (goalReanalyzeTimersRef.current[student.id]) {
+          clearTimeout(goalReanalyzeTimersRef.current[student.id]);
+        }
+        goalReanalyzeTimersRef.current[student.id] = setTimeout(() => {
+          void enrichAdviceWithGemini(student, latestRecord, previousRecord, updatedAdvice, {
+            force: false,
+          });
+        }, 700);
       }
     }
   };
@@ -930,6 +952,7 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         aiDraftContent: adviceContent,
         trainerEditedContent: adviceContent.summary,
         approvedAt: new Date().toLocaleString('vi-VN'),
+        source: 'fallback-rule',
       };
 
       const advRes = await fetch(apiUrl('/api/advices'), {
@@ -942,40 +965,10 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setAdvices((prev) => [newAdvice, ...prev]);
       }
 
-      // Request Gemini AI 3-part health analysis and update DB record
-      fetch(apiUrl('/api/ai/analyze-health'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          student: targetStudent,
-          metric: newRecord,
-          previousMetric: previousRecord,
-        }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((aiData) => {
-          if (aiData && aiData.success && aiData.analysis) {
-            const enrichedAdvice: AIAdviceRecord = {
-              ...newAdvice,
-              aiDraftContent: aiData.analysis,
-              trainerEditedContent: aiData.analysis.summary,
-            };
-            fetch(apiUrl(`/api/advices/${newAdvice.id}`), {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(enrichedAdvice),
-            })
-              .then((putRes) => {
-                if (putRes.ok) {
-                  setAdvices((prev) =>
-                    prev.map((a) => (a.id === newAdvice.id ? enrichedAdvice : a))
-                  );
-                }
-              })
-              .catch(() => null);
-          }
-        })
-        .catch(() => null);
+      // Asynchronously enrich with live Gemini AI (primary -> fallback model chain)
+      void enrichAdviceWithGemini(targetStudent, newRecord, previousRecord, newAdvice, {
+        force: false,
+      });
 
       const anomalies = detectAnomalies(targetStudent, newRecord, [...studentHistory, newRecord]);
       for (const anomaly of anomalies) {
@@ -992,6 +985,127 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setNotifications((prev) => [notif, ...prev]);
       }
     }
+  };
+
+  // Shared helper: enrich an advice record with live Gemini AI & persist source/model/error metadata
+  const enrichAdviceWithGemini = async (
+    student: StudentProfile,
+    metric: HealthMetricRecord,
+    previousMetric: HealthMetricRecord | undefined,
+    baseAdvice: AIAdviceRecord,
+    options?: { force?: boolean }
+  ): Promise<{ success: boolean; error?: string; modelName?: string }> => {
+    setAnalyzingAdviceIds((prev) => ({ ...prev, [baseAdvice.id]: true }));
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (currentUser?.username) {
+        headers['x-auth-username'] = currentUser.username;
+      }
+
+      const aiRes = await fetch(apiUrl('/api/ai/analyze-health'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          student,
+          metric,
+          previousMetric,
+          force: Boolean(options?.force),
+        }),
+      });
+
+      const aiData = await aiRes.json().catch(() => null);
+
+      if (aiRes.ok && aiData && aiData.success && aiData.analysis) {
+        const enrichedAdvice: AIAdviceRecord = {
+          ...baseAdvice,
+          aiDraftContent: aiData.analysis,
+          trainerEditedContent: aiData.analysis.summary,
+          approvedAt: new Date().toLocaleString('vi-VN'),
+          source: 'gemini-ai',
+          modelName: aiData.modelName || 'gemini-4-hydrogen',
+          promptHash: aiData.promptHash,
+          errorNote: undefined,
+        };
+
+        const putRes = await fetch(apiUrl(`/api/advices/${baseAdvice.id}`), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(enrichedAdvice),
+        }).catch(() => null);
+
+        if (putRes && putRes.ok) {
+          setAdvices((prev) =>
+            prev.map((a) => (a.id === baseAdvice.id ? enrichedAdvice : a))
+          );
+        }
+        return { success: true, modelName: enrichedAdvice.modelName };
+      }
+
+      const errMsg =
+        aiData?.error ||
+        `Gemini AI tạm thời không khả dụng (HTTP ${aiRes.status}). Đang dùng bản phân tích dự phòng.`;
+
+      const fallbackAdvice: AIAdviceRecord = {
+        ...baseAdvice,
+        source: 'fallback-rule',
+        modelName: undefined,
+        errorNote: errMsg,
+      };
+      const putRes = await fetch(apiUrl(`/api/advices/${baseAdvice.id}`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(fallbackAdvice),
+      }).catch(() => null);
+      if (putRes && putRes.ok) {
+        setAdvices((prev) =>
+          prev.map((a) => (a.id === baseAdvice.id ? fallbackAdvice : a))
+        );
+      }
+
+      return { success: false, error: errMsg };
+    } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : 'Không thể kết nối tới máy chủ AI. Đang dùng bản phân tích dự phòng.';
+      return { success: false, error: errMsg };
+    } finally {
+      setAnalyzingAdviceIds((prev) => {
+        const next = { ...prev };
+        delete next[baseAdvice.id];
+        return next;
+      });
+    }
+  };
+
+  // On-demand Re-analyze with Gemini AI (Trainer/Admin button)
+  const reanalyzeAdvice = async (
+    studentId: string,
+    adviceId: string
+  ): Promise<{ success: boolean; error?: string; modelName?: string }> => {
+    const targetStudent = allStudents.find((s) => s.id === studentId);
+    const targetAdvice = advices.find((a) => a.id === adviceId);
+    if (!targetStudent || !targetAdvice) {
+      return { success: false, error: 'Không tìm thấy hồ sơ học viên hoặc bản phân tích.' };
+    }
+
+    const studentHistory = getStudentMetrics(studentId);
+    const matchedIdx = studentHistory.findIndex((m) => m.id === targetAdvice.metricRecordId);
+    const targetMetric =
+      matchedIdx >= 0 ? studentHistory[matchedIdx] : studentHistory[studentHistory.length - 1];
+    if (!targetMetric) {
+      return { success: false, error: 'Học viên chưa có lần cân đo nào để phân tích.' };
+    }
+    const previousMetric =
+      matchedIdx > 0
+        ? studentHistory[matchedIdx - 1]
+        : studentHistory.length > 1
+        ? studentHistory[studentHistory.length - 2]
+        : undefined;
+
+    return enrichAdviceWithGemini(targetStudent, targetMetric, previousMetric, targetAdvice, {
+      force: true,
+    });
   };
 
   // Update Metric Record -> Strictly updates in PostgreSQL first and syncs linked advice
@@ -1045,6 +1159,9 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         date: savedRecord.date,
         aiDraftContent: updatedContent,
         trainerEditedContent: updatedContent.summary,
+        source: 'fallback-rule',
+        modelName: undefined,
+        errorNote: undefined,
       };
       const advRes = await fetch(apiUrl(`/api/advices/${linkedAdvice.id}`), {
         method: 'PUT',
@@ -1054,6 +1171,10 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (advRes && advRes.ok) {
         setAdvices((prev) => prev.map((a) => (a.id === linkedAdvice.id ? updatedAdvice : a)));
       }
+      // Enrich updated metric record with live Gemini AI
+      void enrichAdviceWithGemini(targetStudent, savedRecord, previousRecord, updatedAdvice, {
+        force: false,
+      });
     }
   };
 
@@ -1394,6 +1515,8 @@ export const HealthProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         getStudentMetrics,
         advices,
         getStudentAdvices,
+        analyzingAdviceIds,
+        reanalyzeAdvice,
         meals,
         getStudentMeals,
         workouts,
